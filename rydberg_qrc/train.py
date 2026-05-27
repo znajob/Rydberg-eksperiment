@@ -23,6 +23,34 @@ def predict(X, w):
     return np.asarray(X, dtype=float) @ w
 
 
+def memory_capacity(X, inputs, washout, max_delay, lam=1e-8, train_frac=0.5):
+    """Linear short-term memory capacity from a reservoir design matrix.
+
+    Assumes row ``k`` of ``X`` was produced from ``inputs[washout + k]``. For each
+    delay ``tau`` a linear readout is trained to recall ``inputs[t - tau]``, and
+    ``MC_tau`` is the squared Pearson correlation between target and prediction
+    on a held-out tail. Returns ``(mc_per_delay, total_mc)`` with
+    ``total_mc = sum_tau MC_tau`` (Jaeger's memory capacity).
+    """
+    inputs = np.asarray(inputs, dtype=float)
+    n = len(X)
+    idx = np.arange(n) + washout
+    mcs = []
+    for tau in range(max_delay + 1):
+        valid = idx - tau >= 0
+        Xv, yv = X[valid], inputs[idx[valid] - tau]
+        nt = int(len(Xv) * train_frac)
+        w = ridge_fit(Xv[:nt], yv[:nt], lam)
+        pred, ytrue = predict(Xv[nt:], w), yv[nt:]
+        if np.std(pred) == 0 or np.std(ytrue) == 0:
+            mcs.append(0.0)
+        else:
+            r = np.corrcoef(pred, ytrue)[0, 1]
+            mcs.append(float(r ** 2) if np.isfinite(r) else 0.0)
+    mcs = np.array(mcs)
+    return mcs, float(mcs.sum())
+
+
 def nrmse(y_true, y_pred):
     """Normalised root-mean-square error (normalised by the target std)."""
     y_true = np.asarray(y_true, dtype=float)
