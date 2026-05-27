@@ -10,6 +10,8 @@ from .reservoir import RydbergReservoir, windowed_target
 from .feedback import MeasurementFeedbackReservoir
 from .damped import DampedReservoir
 from .geometry import grid_positions, distance_matrix, interaction_matrix
+from .diagnostics import level_spacing_ratio
+from .tasks import narma, narma_input
 from . import parameters
 from .evolution import propagate_constant, propagate, propagator
 from .observables import (
@@ -26,6 +28,9 @@ __all__ = [
     "windowed_target",
     "MeasurementFeedbackReservoir",
     "DampedReservoir",
+    "level_spacing_ratio",
+    "narma",
+    "narma_input",
     "parameters",
     "grid_positions",
     "distance_matrix",

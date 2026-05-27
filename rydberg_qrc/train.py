@@ -58,3 +58,18 @@ def nrmse(y_true, y_pred):
     rmse = np.sqrt(np.mean((y_true - y_pred) ** 2))
     std = np.std(y_true)
     return rmse / std if std > 0 else rmse
+
+
+def task_nmse(X, target, washout, lam=1e-8, train_frac=0.5):
+    """Train a linear readout to reproduce ``target`` and return test NMSE.
+
+    Row ``k`` of ``X`` corresponds to ``target[washout + k]``. NMSE is the mean
+    squared error normalised by the target variance on a held-out tail.
+    """
+    target = np.asarray(target, dtype=float)
+    y = target[washout: washout + len(X)]
+    nt = int(len(X) * train_frac)
+    w = ridge_fit(X[:nt], y[:nt], lam)
+    pred, ytrue = predict(X[nt:], w), y[nt:]
+    var = np.var(ytrue)
+    return float(np.mean((pred - ytrue) ** 2) / var) if var > 0 else float("inf")

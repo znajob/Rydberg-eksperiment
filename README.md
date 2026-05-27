@@ -114,10 +114,21 @@ python -m pytest                   # 15 tests
 python examples/example_2x2.py     # memory profile with feasible parameters
 ```
 
+## Edges / operating regimes
+
+`examples/example_edge_scan.py` maps short-term memory capacity (MC), NARMA-2
+error, and the level-spacing ratio `<r>` across three tunable "edges"
+(Kobayashi & Motome, PRL 2026): **temporal** (step time `tau`), **parametric**
+(interaction `C6` / `V/Omega`), and **dissipative** (damping `gamma`). Each
+shows a soft performance optimum; the dissipative one is sharpest (`MC ~ 0` at
+`gamma = 0`, optimal near `gamma ~ 0.1`). Tasks needing memory favour the
+non-chaotic side, those needing nonlinearity the chaotic side.
+
 ## Roadmap
 
-- [ ] Lindblad master equation (decay + dephasing; Honer 2011 jump operators)
-      for intrinsic fading memory.
+- [x] Controllable amplitude damping (Rydberg decay) for tunable fading memory.
+- [x] Benchmark tasks: NARMA; memory capacity; level-statistics diagnostic.
+- [ ] Classical-map feedback (tunable edge of chaos) + quantum-bypass baseline.
 - [ ] Larger grids (sparse operators / Krylov propagation beyond ~12 sites).
 - [ ] Multi-level clouds (partial blockade, beyond the two-level superatom).
-- [ ] Benchmark tasks: NARMA, Mackey-Glass.
+- [ ] Mackey-Glass chaotic forecasting; partial-measurement scans.
