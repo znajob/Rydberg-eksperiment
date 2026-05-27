@@ -17,9 +17,12 @@ Usage:
   python scripts/reproduce.py --what edges --grid 3x3 --steps 600   # slower
 
 Engine notes: the edge scans use the exact density-matrix DampedReservoir,
-feasible to ~3x3 (9 sites). Level statistics needs the full spectrum, fast at
-2x2/3x3 and infeasible dense at 4x4. The state-vector TrajectoryReservoir scales
-to 4x4 for trajectory sampling; see the note.
+feasible to ~3x3 (9 sites). Level statistics use the full spectrum at 2x2/3x3
+and an interior shift-invert block at 4x4 (one sparse factorization, no dense
+68 GB matrix). The state-vector TrajectoryReservoir scales to 4x4 for trajectory
+sampling; see the note.
+
+  python scripts/reproduce.py --what levelstats --grids 2x2,3x3,4x4  # 4x4 is slow
 """
 
 import argparse
@@ -35,7 +38,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from rydberg_qrc.damped import DampedReservoir
 from rydberg_qrc.trajectory import TrajectoryReservoir
-from rydberg_qrc.diagnostics import level_spacing_ratio, POISSON, GOE
+from rydberg_qrc.hamiltonian import RydbergHamiltonian
+from rydberg_qrc.diagnostics import (level_spacing_ratio,
+                                     level_spacing_ratio_interior, POISSON, GOE)
 from rydberg_qrc.tasks import narma
 from rydberg_qrc.train import memory_capacity, task_nmse
 
@@ -85,33 +90,49 @@ def fig_edges(grid, out, steps, washout=50, seed=0):
     print("wrote", path)
 
 
-def fig_level_statistics(grids, out, n_realizations=20, disorder=0.5,
-                         omega=1.0, delta=0.5, seed=0):
-    C6_values = np.geomspace(0.2, 200, 14)
+def level_curve(n, m, C6_values, disorder=0.5, omega=1.0, delta=0.5,
+                seed=0, k_interior=1000, target_gaps=4000):
+    """Mean level-spacing ratio <r> vs interaction for one grid.
+
+    Small grids use the full spectrum (averaged over enough disorder
+    realizations for statistics); large grids (>8192 states, e.g. 4x4) use an
+    interior shift-invert block, which needs only one realization since a single
+    spectrum already supplies thousands of levels.
+    """
+    dim = 2 ** (n * m)
+    use_interior = dim > 8192
+    n_real = 1 if use_interior else max(1, int(np.ceil(target_gaps / dim)))
+    if use_interior:
+        print(f"  {n}x{m}: interior shift-invert (dim {dim}, k={k_interior})")
+    rng = np.random.default_rng(seed)
+    means = []
+    for C6 in C6_values:
+        H = RydbergHamiltonian(n, m, 1.0, 1.0, C6)
+        rs = []
+        for _ in range(n_real):
+            eps = disorder * (2 * rng.random(H.num_sites) - 1)   # breaks symmetry
+            Hd = H.matrix(omega, delta) + sum(e * H.n_op[i]
+                                              for i, e in enumerate(eps))
+            rs.append(level_spacing_ratio_interior(Hd, k=min(k_interior, dim // 4))
+                      if use_interior else level_spacing_ratio(Hd))
+        means.append(np.nanmean(rs))
+    return np.array(means)
+
+
+def fig_level_statistics(grids, out, n_C6=14, seed=0):
+    C6_values = np.geomspace(0.2, 200, n_C6)
     fig, ax = plt.subplots(figsize=(6, 4))
+    saved = {"C6": C6_values}
     for n, m in grids:
-        if 2 ** (n * m) > 8192:
-            print(f"skipping {n}x{m}: full spectrum infeasible dense "
-                  f"(dim {2 ** (n * m)})")
-            continue
-        rng = np.random.default_rng(seed)
-        means = []
-        for C6 in C6_values:
-            from rydberg_qrc.hamiltonian import RydbergHamiltonian
-            H = RydbergHamiltonian(n, m, 1.0, 1.0, C6)
-            rs = []
-            for _ in range(n_realizations):
-                eps = disorder * (2 * rng.random(H.num_sites) - 1)  # breaks symmetry
-                Hd = H.matrix(omega, delta) + sum(e * H.n_op[i]
-                                                  for i, e in enumerate(eps))
-                rs.append(level_spacing_ratio(Hd))
-            means.append(np.nanmean(rs))
+        means = level_curve(n, m, C6_values, seed=seed)
         ax.semilogx(C6_values, means, "o-", label=f"{n}x{m}")
+        saved[f"{n}x{m}"] = means
     ax.axhline(POISSON, ls=":", color="gray"); ax.text(0.25, POISSON + 0.005, "Poisson")
     ax.axhline(GOE, ls=":", color="k"); ax.text(0.25, GOE + 0.005, "GOE")
     ax.set_xlabel("interaction $C_6$ (a.u.)"); ax.set_ylabel(r"$\langle r \rangle$")
     ax.set_title("Level-spacing ratio vs interaction (with disorder)")
     ax.legend(); fig.tight_layout()
+    np.savez(os.path.join(out, "level_statistics.npz"), **saved)  # persist data
     path = os.path.join(out, "level_statistics.png")
     fig.savefig(path, dpi=140); plt.close(fig)
     print("wrote", path)

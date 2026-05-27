@@ -1,7 +1,9 @@
 import numpy as np
 
 from rydberg_qrc.tasks import narma, narma_input
-from rydberg_qrc.diagnostics import level_spacing_ratio, POISSON, GOE
+from rydberg_qrc.diagnostics import (level_spacing_ratio,
+                                     level_spacing_ratio_interior, POISSON, GOE)
+from rydberg_qrc.hamiltonian import RydbergHamiltonian
 from rydberg_qrc.train import task_nmse, ridge_fit, predict
 from rydberg_qrc.damped import DampedReservoir
 
@@ -30,6 +32,18 @@ def test_level_spacing_poisson_vs_goe():
     A = rng.standard_normal((600, 600))
     goe = (A + A.T) / 2
     assert abs(level_spacing_ratio(goe) - GOE) < 0.03
+
+
+def test_level_spacing_sparse_and_interior():
+    # Sparse densify-real path equals dense; interior block is close to full.
+    Hd = RydbergHamiltonian(3, 3, 1.0, 1.0, 2.0, sparse=False)
+    Hs = RydbergHamiltonian(3, 3, 1.0, 1.0, 2.0, sparse=True)
+    eps = 0.5 * (2 * np.random.default_rng(0).random(9) - 1)
+    Md = Hd.matrix(1.0, 0.5) + sum(e * Hd.n_op[i] for i, e in enumerate(eps))
+    Ms = Hs.matrix(1.0, 0.5) + sum(e * Hs.n_op[i] for i, e in enumerate(eps))
+    r_dense = level_spacing_ratio(Md)
+    assert np.isclose(level_spacing_ratio(Ms), r_dense, atol=1e-6)   # sparse == dense
+    assert abs(level_spacing_ratio_interior(Ms, k=200) - r_dense) < 0.06
 
 
 def test_task_nmse_runs_on_narma():
