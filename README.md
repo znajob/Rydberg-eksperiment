@@ -89,6 +89,23 @@ memory; with temporal multiplexing the in-window inputs are recovered with
 NRMSE well below 0.1. Intrinsic fading memory will arrive with the Lindblad
 extension.
 
+### Measurement feedback / trajectory picture
+
+`MeasurementFeedbackReservoir` implements the experiment's native scheme: measure
+all occupations each step, then restart conditioned on the outcome (choose the
+next `Omega/Delta`, optionally re-prepare the measured configuration). A run is a
+stochastic trajectory (`run_trajectory`); the ensemble average (`run_ensemble`)
+is a discrete-time dephasing master equation, i.e. an input-driven Markov chain
+`p_{k+1} = T(u_k) p_k` with `T[c,c'] = |<c'|U(u)|c>|^2`.
+
+**Caveat (important).** Measuring at *every* step is the maximally dissipative
+limit: `T = |U|^2` is doubly stochastic, so the distribution relaxes to uniform,
+single-time means `<n_i> -> 1/2` lose input dependence, and delayed information
+hides in high-order multi-time correlations (exponentially many shots). Scalar
+`(Omega, Delta)` feedback breaks the degeneracy but is a low-capacity memory
+channel. Treat the measurement rate as a tunable dissipation knob — measure
+infrequently/partially, or use the windowed protocol above.
+
 ## Tests / example
 
 ```
