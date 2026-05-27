@@ -2,7 +2,8 @@ import numpy as np
 
 from rydberg_qrc.tasks import narma, narma_input
 from rydberg_qrc.diagnostics import (level_spacing_ratio,
-                                     level_spacing_ratio_interior, POISSON, GOE)
+                                     level_spacing_ratio_interior,
+                                     level_spacing_ratio_chebyshev, POISSON, GOE)
 from rydberg_qrc.hamiltonian import RydbergHamiltonian
 from rydberg_qrc.train import task_nmse, ridge_fit, predict
 from rydberg_qrc.damped import DampedReservoir
@@ -44,6 +45,8 @@ def test_level_spacing_sparse_and_interior():
     r_dense = level_spacing_ratio(Md)
     assert np.isclose(level_spacing_ratio(Ms), r_dense, atol=1e-6)   # sparse == dense
     assert abs(level_spacing_ratio_interior(Ms, k=200) - r_dense) < 0.06
+    # Chebyshev-filtered interior (matvec-only) also recovers the bulk ratio.
+    assert abs(level_spacing_ratio_chebyshev(Ms, n_levels=120, seed=0) - r_dense) < 0.07
 
 
 def test_task_nmse_runs_on_narma():

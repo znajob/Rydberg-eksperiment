@@ -78,3 +78,89 @@ def level_spacing_ratio_interior(H, k=400, sigma=None, tol=1e-9):
         sigma = float(Hs.diagonal().sum() / Hs.shape[0])
     E = eigsh(Hs, k=k, sigma=sigma, which="LM", return_eigenvectors=False)
     return _r_from_levels(E, tol)
+
+
+def _jackson_damping(degree):
+    """Jackson kernel damping factors g_0..g_degree (suppress Gibbs ringing)."""
+    Np = degree + 1
+    k = np.arange(degree + 1)
+    return ((Np - k) * np.cos(np.pi * k / Np)
+            + np.sin(np.pi * k / Np) / np.tan(np.pi / Np)) / Np
+
+
+def _indicator_cheb_coeffs(a, b, degree):
+    """Chebyshev coefficients of the indicator of ``[a, b] subset [-1, 1]``."""
+    k = np.arange(degree + 1)
+    ca, cb = np.arccos(np.clip(a, -1, 1)), np.arccos(np.clip(b, -1, 1))
+    c = np.empty(degree + 1)
+    c[0] = (ca - cb) / np.pi
+    c[1:] = 2.0 / (np.pi * k[1:]) * (np.sin(k[1:] * ca) - np.sin(k[1:] * cb))
+    return c
+
+
+def interior_eigvals_chebyshev(H, n_levels=300, center=None, degree=None,
+                               oversample=2.0, n_iter=1, seed=0):
+    """Interior eigenvalues near the spectral centre via a Chebyshev filter.
+
+    Uses only sparse matrix-vector products -- no factorization and no dense
+    matrix -- so it is fast and memory-light even at 4x4 (where shift-invert's
+    fill-in and the dense ~68 GB matrix are both prohibitive). A Jackson-damped
+    Chebyshev polynomial approximating the indicator of an energy window is
+    applied to a block of random vectors; a Rayleigh-Ritz step then yields the
+    eigenvalues in the window. The window is sized from the (Gaussian) bulk
+    density of states to capture about ``n_levels`` central eigenvalues.
+    """
+    from scipy.sparse.linalg import eigsh
+
+    Hs = sp.csr_matrix(H) if not sp.issparse(H) else H
+    if np.iscomplexobj(Hs.data):
+        Hs = Hs.real
+    Hs = Hs.tocsr()
+    dim = Hs.shape[0]
+
+    # Spectral bounds (Lanczos, matvec-only) -> scale to [-1, 1].
+    emax = float(eigsh(Hs, k=1, which="LA", return_eigenvectors=False)[0])
+    emin = float(eigsh(Hs, k=1, which="SA", return_eigenvectors=False)[0])
+    c_shift = 0.5 * (emax + emin)
+    e_scale = 0.52 * (emax - emin)              # 4% margin so the spectrum fits in [-1, 1]
+
+    # Spectral centroid and width (cheap: trace and Frobenius norm).
+    cen = float(Hs.diagonal().sum() / dim) if center is None else float(center)
+    m1 = float(Hs.diagonal().sum() / dim)
+    m2 = float(Hs.multiply(Hs).sum() / dim)
+    sigma = np.sqrt(max(m2 - m1 * m1, 1e-12))
+
+    # Energy window capturing ~oversample*n_levels via the Gaussian bulk DOS.
+    half_E = oversample * n_levels * sigma * np.sqrt(2 * np.pi) / (2 * dim)
+    a = (cen - half_E - c_shift) / e_scale
+    b = (cen + half_E - c_shift) / e_scale
+    if degree is None:
+        # Jackson-kernel transition width is ~pi/degree; ~4/Delta x is a safe
+        # factor (the 0.9 inner-window selection discards the softened edges).
+        degree = int(np.clip(4.0 / max((b - a) / 2, 1e-3), 200, 1600))
+    jack = _jackson_damping(degree)
+    coeffs = _indicator_cheb_coeffs(a, b, degree)
+
+    rng = np.random.default_rng(seed)
+    V = rng.standard_normal((dim, int(oversample * n_levels) + 20))
+
+    def Ht(X):
+        return (Hs @ X - c_shift * X) / e_scale
+
+    for _ in range(n_iter):
+        T0, T1 = V, Ht(V)
+        Y = jack[0] * coeffs[0] * T0 + jack[1] * coeffs[1] * T1
+        for j in range(2, degree + 1):
+            T2 = 2 * Ht(T1) - T0
+            Y += jack[j] * coeffs[j] * T2
+            T0, T1 = T1, T2
+        V, _ = np.linalg.qr(Y)
+
+    M = V.T @ (Hs @ V)                          # Rayleigh-Ritz (original energy)
+    theta = np.linalg.eigvalsh(0.5 * (M + M.T))
+    return np.sort(theta[np.abs(theta - cen) < 0.9 * half_E])
+
+
+def level_spacing_ratio_chebyshev(H, n_levels=300, tol=1e-9, **kw):
+    """``<r>`` from interior eigenvalues found by the Chebyshev filter."""
+    return _r_from_levels(interior_eigvals_chebyshev(H, n_levels=n_levels, **kw), tol)

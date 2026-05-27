@@ -40,7 +40,7 @@ from rydberg_qrc.damped import DampedReservoir
 from rydberg_qrc.trajectory import TrajectoryReservoir
 from rydberg_qrc.hamiltonian import RydbergHamiltonian
 from rydberg_qrc.diagnostics import (level_spacing_ratio,
-                                     level_spacing_ratio_interior, POISSON, GOE)
+                                     level_spacing_ratio_chebyshev, POISSON, GOE)
 from rydberg_qrc.tasks import narma
 from rydberg_qrc.train import memory_capacity, task_nmse
 
@@ -91,19 +91,20 @@ def fig_edges(grid, out, steps, washout=50, seed=0):
 
 
 def level_curve(n, m, C6_values, disorder=0.5, omega=1.0, delta=0.5,
-                seed=0, k_interior=1000, target_gaps=4000):
+                seed=0, n_levels=400, target_gaps=4000):
     """Mean level-spacing ratio <r> vs interaction for one grid.
 
     Small grids use the full spectrum (averaged over enough disorder
-    realizations for statistics); large grids (>8192 states, e.g. 4x4) use an
-    interior shift-invert block, which needs only one realization since a single
-    spectrum already supplies thousands of levels.
+    realizations for statistics); large grids (>8192 states, e.g. 4x4) use the
+    Chebyshev-filtered interior block, which is matvec-only (no factorization,
+    no dense matrix) and needs one realization since a single spectrum already
+    supplies thousands of levels.
     """
     dim = 2 ** (n * m)
     use_interior = dim > 8192
     n_real = 1 if use_interior else max(1, int(np.ceil(target_gaps / dim)))
     if use_interior:
-        print(f"  {n}x{m}: interior shift-invert (dim {dim}, k={k_interior})")
+        print(f"  {n}x{m}: Chebyshev interior filter (dim {dim}, n_levels={n_levels})")
     rng = np.random.default_rng(seed)
     means = []
     for C6 in C6_values:
@@ -113,13 +114,16 @@ def level_curve(n, m, C6_values, disorder=0.5, omega=1.0, delta=0.5,
             eps = disorder * (2 * rng.random(H.num_sites) - 1)   # breaks symmetry
             Hd = H.matrix(omega, delta) + sum(e * H.n_op[i]
                                               for i, e in enumerate(eps))
-            rs.append(level_spacing_ratio_interior(Hd, k=min(k_interior, dim // 4))
+            rs.append(level_spacing_ratio_chebyshev(Hd, n_levels=n_levels, seed=seed)
                       if use_interior else level_spacing_ratio(Hd))
         means.append(np.nanmean(rs))
     return np.array(means)
 
 
-def fig_level_statistics(grids, out, n_C6=14, seed=0):
+def fig_level_statistics(grids, out, n_C6=14, seed=0, extra_points=None):
+    """Plot <r> vs interaction for ``grids``; ``extra_points`` overlays
+    precomputed markers as ``{label: (C6_array, r_array)}`` (e.g. a sparse 4x4
+    scan computed separately, so the costly run is not repeated)."""
     C6_values = np.geomspace(0.2, 200, n_C6)
     fig, ax = plt.subplots(figsize=(6, 4))
     saved = {"C6": C6_values}
@@ -127,6 +131,10 @@ def fig_level_statistics(grids, out, n_C6=14, seed=0):
         means = level_curve(n, m, C6_values, seed=seed)
         ax.semilogx(C6_values, means, "o-", label=f"{n}x{m}")
         saved[f"{n}x{m}"] = means
+    for label, (xs, rs) in (extra_points or {}).items():
+        ax.semilogx(xs, rs, "D", ms=8, label=label)
+        saved[label + "_C6"] = np.asarray(xs)
+        saved[label] = np.asarray(rs)
     ax.axhline(POISSON, ls=":", color="gray"); ax.text(0.25, POISSON + 0.005, "Poisson")
     ax.axhline(GOE, ls=":", color="k"); ax.text(0.25, GOE + 0.005, "GOE")
     ax.set_xlabel("interaction $C_6$ (a.u.)"); ax.set_ylabel(r"$\langle r \rangle$")
