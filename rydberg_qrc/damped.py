@@ -12,10 +12,10 @@ fast. The readout uses ``<n_i>`` and density-density correlations ``<n_i n_j>``.
 """
 
 import numpy as np
-from scipy.linalg import expm
 
 from .hamiltonian import RydbergHamiltonian
 from .observables import config_occupations
+from .evolution import unitary_eigh
 from . import channels as ch
 from . import parameters as P
 
@@ -44,7 +44,7 @@ class DampedReservoir:
     def set_gamma(self, gamma):
         """Set the per-step damping probability (recomputes Kraus operators)."""
         self.gamma = gamma
-        self._kraus = ch.amplitude_damping_kraus(gamma, self.H.num_sites)
+        self._kraus2 = ch.amplitude_damping_kraus_2x2(gamma)
 
     @classmethod
     def from_physical(cls, n=2, m=2, a_um=8.0, b_um=9.0, state="70S",
@@ -68,9 +68,9 @@ class DampedReservoir:
     def step(self, rho, u):
         """One reservoir step: encode + evolve, damp, measure."""
         omega, delta = self.drive_params(u)
-        U = expm(-1j * self.H.matrix(omega, delta) * self.tau)
+        U = unitary_eigh(self.H.matrix(omega, delta), self.tau)
         rho = ch.coherent(rho, U)
-        rho = ch.apply_amplitude_damping(rho, self._kraus)
+        rho = ch.apply_amplitude_damping(rho, self._kraus2, self.num_sites)
         rho = ch.apply_dephasing(rho, self._mask)
         return rho
 

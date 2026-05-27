@@ -1,0 +1,159 @@
+"""Reproduce the experiments and figures of the project note.
+
+Generates, into ``--out`` (default ``figures/``):
+
+  edges_<grid>.png        memory capacity (MC) and NARMA-2 error vs the three
+                          control knobs (damping gamma, step time tau,
+                          interaction C6) -- the order/chaos "edges".
+  level_statistics.png    level-spacing ratio <r> vs interaction strength for
+                          each grid (with symmetry-breaking disorder), against
+                          the Poisson and GOE references.
+  trajectory_validation.png  state-vector trajectory average vs the exact
+                          density-matrix ensemble (classical-flip damping check).
+
+Usage:
+  python scripts/reproduce.py --what all --grid 2x2
+  python scripts/reproduce.py --what levelstats --grids 2x2,3x3
+  python scripts/reproduce.py --what edges --grid 3x3 --steps 600   # slower
+
+Engine notes: the edge scans use the exact density-matrix DampedReservoir,
+feasible to ~3x3 (9 sites). Level statistics needs the full spectrum, fast at
+2x2/3x3 and infeasible dense at 4x4. The state-vector TrajectoryReservoir scales
+to 4x4 for trajectory sampling; see the note.
+"""
+
+import argparse
+import os
+import sys
+
+import numpy as np
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from rydberg_qrc.damped import DampedReservoir
+from rydberg_qrc.trajectory import TrajectoryReservoir
+from rydberg_qrc.diagnostics import level_spacing_ratio, POISSON, GOE
+from rydberg_qrc.tasks import narma
+from rydberg_qrc.train import memory_capacity, task_nmse
+
+
+def parse_grid(s):
+    n, m = s.lower().split("x")
+    return int(n), int(m)
+
+
+def _evaluate(res, u, y, washout, max_delay=6):
+    X = res.run(u, washout=washout)
+    _, mc = memory_capacity(X, u, washout, max_delay=max_delay)
+    return mc, task_nmse(X, y, washout=washout)
+
+
+def fig_edges(grid, out, steps, washout=50, seed=0):
+    n, m = grid
+    rng = np.random.default_rng(seed)
+    u = 0.5 * rng.random(steps)
+    y = narma(u, order=2)
+    base = dict(n=n, m=m, a=1.0, b=1.2, omega0=1.0, delta0=0.5, input_scale=2.0)
+    scans = [
+        ("damping $\\gamma$", "gamma", [0.0, 0.02, 0.05, 0.1, 0.2, 0.4, 0.7],
+         lambda v: DampedReservoir(C6=4.0, tau=1.0, gamma=v, **base)),
+        ("step time $\\tau$", "tau", [0.1, 0.3, 0.6, 1.0, 1.5, 2.5, 4.0],
+         lambda v: DampedReservoir(C6=4.0, tau=v, gamma=0.1, **base)),
+        ("interaction $C_6$", "C6", [0.0, 0.5, 2.0, 4.0, 8.0, 20.0, 60.0],
+         lambda v: DampedReservoir(C6=v, tau=1.0, gamma=0.1, **base)),
+    ]
+    fig, axes = plt.subplots(1, 3, figsize=(13, 3.6))
+    for ax, (xlabel, _key, values, make) in zip(axes, scans):
+        mc, nmse = [], []
+        for v in values:
+            a, b = _evaluate(make(v), u, y, washout)
+            mc.append(a); nmse.append(b)
+        ax.plot(values, mc, "o-", color="C0", label="MC")
+        ax.set_xlabel(xlabel); ax.set_ylabel("memory capacity", color="C0")
+        ax.tick_params(axis="y", labelcolor="C0")
+        ax2 = ax.twinx()
+        ax2.plot(values, nmse, "s--", color="C3", label="NARMA2 NMSE")
+        ax2.set_ylabel("NARMA-2 NMSE", color="C3")
+        ax2.tick_params(axis="y", labelcolor="C3")
+    fig.suptitle(f"Performance edges ({n}x{m} grid)")
+    fig.tight_layout()
+    path = os.path.join(out, f"edges_{n}x{m}.png")
+    fig.savefig(path, dpi=140); plt.close(fig)
+    print("wrote", path)
+
+
+def fig_level_statistics(grids, out, n_realizations=20, disorder=0.5,
+                         omega=1.0, delta=0.5, seed=0):
+    C6_values = np.geomspace(0.2, 200, 14)
+    fig, ax = plt.subplots(figsize=(6, 4))
+    for n, m in grids:
+        if 2 ** (n * m) > 8192:
+            print(f"skipping {n}x{m}: full spectrum infeasible dense "
+                  f"(dim {2 ** (n * m)})")
+            continue
+        rng = np.random.default_rng(seed)
+        means = []
+        for C6 in C6_values:
+            from rydberg_qrc.hamiltonian import RydbergHamiltonian
+            H = RydbergHamiltonian(n, m, 1.0, 1.0, C6)
+            rs = []
+            for _ in range(n_realizations):
+                eps = disorder * (2 * rng.random(H.num_sites) - 1)  # breaks symmetry
+                Hd = H.matrix(omega, delta) + sum(e * H.n_op[i]
+                                                  for i, e in enumerate(eps))
+                rs.append(level_spacing_ratio(Hd))
+            means.append(np.nanmean(rs))
+        ax.semilogx(C6_values, means, "o-", label=f"{n}x{m}")
+    ax.axhline(POISSON, ls=":", color="gray"); ax.text(0.25, POISSON + 0.005, "Poisson")
+    ax.axhline(GOE, ls=":", color="k"); ax.text(0.25, GOE + 0.005, "GOE")
+    ax.set_xlabel("interaction $C_6$ (a.u.)"); ax.set_ylabel(r"$\langle r \rangle$")
+    ax.set_title("Level-spacing ratio vs interaction (with disorder)")
+    ax.legend(); fig.tight_layout()
+    path = os.path.join(out, "level_statistics.png")
+    fig.savefig(path, dpi=140); plt.close(fig)
+    print("wrote", path)
+
+
+def fig_trajectory_validation(out, steps=60, shots=4000, seed=0):
+    kw = dict(n=2, m=2, a=1.0, b=1.2, C6=4.0, tau=1.0, omega0=1.0,
+              delta0=0.5, input_scale=2.0)
+    u = np.random.default_rng(seed).random(steps)
+    exact = DampedReservoir(gamma=0.2, **kw).run(u)[:, 1:5]
+    traj = TrajectoryReservoir(damp_prob=0.2, **kw).run_mean(
+        u, n_shots=shots, rng=np.random.default_rng(seed + 1))[:, 1:5]
+    fig, ax = plt.subplots(figsize=(4.5, 4.5))
+    ax.plot([0, 1], [0, 1], "k--", lw=1)
+    ax.scatter(exact.ravel(), traj.ravel(), s=8, alpha=0.5)
+    ax.set_xlabel(r"exact density matrix $\langle n_i \rangle$")
+    ax.set_ylabel(f"trajectory average ({shots} shots)")
+    ax.set_title("Classical-flip damping = amplitude damping")
+    fig.tight_layout()
+    path = os.path.join(out, "trajectory_validation.png")
+    fig.savefig(path, dpi=140); plt.close(fig)
+    print("wrote", path)
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--what", default="all",
+                   choices=["all", "edges", "levelstats", "trajectory"])
+    p.add_argument("--grid", default="2x2", help="grid for edge scans, e.g. 3x3")
+    p.add_argument("--grids", default="2x2,3x3", help="grids for level statistics")
+    p.add_argument("--steps", type=int, default=800, help="input length for edges")
+    p.add_argument("--out", default="figures")
+    args = p.parse_args()
+    os.makedirs(args.out, exist_ok=True)
+
+    if args.what in ("all", "edges"):
+        fig_edges(parse_grid(args.grid), args.out, args.steps)
+    if args.what in ("all", "levelstats"):
+        fig_level_statistics([parse_grid(g) for g in args.grids.split(",")], args.out)
+    if args.what in ("all", "trajectory"):
+        fig_trajectory_validation(args.out)
+
+
+if __name__ == "__main__":
+    main()

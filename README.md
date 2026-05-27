@@ -60,12 +60,44 @@ rydberg_qrc/
   hamiltonian.py   RydbergHamiltonian: builds H(Omega, Delta)
   evolution.py     unitary propagation (exp(-iHt) and ODE solver)
   observables.py   populations, <n_i n_j>, feature vectors
-  reservoir.py     RydbergReservoir: input encoding + readout
-  train.py         ridge-regression readout + NRMSE
+  reservoir.py     RydbergReservoir: closed dynamics + windowed restart
+  feedback.py      MeasurementFeedbackReservoir: trajectory + (Omega,Delta) feedback
+  damped.py        DampedReservoir: density-matrix engine (exact, <= ~3x3)
+  trajectory.py    TrajectoryReservoir: state-vector trajectory + classical
+                   damping; sparse Hamiltonian -> scales to 4x4
+  channels.py      density-matrix channels (coherent, amplitude damping, dephasing)
+  observables.py   populations, <n_i n_j>, feature vectors
+  diagnostics.py   level-spacing ratio <r> (Poisson / GOE / GUE)
+  tasks.py         NARMA-p benchmark
+  train.py         ridge readout, NRMSE, memory capacity, task NMSE
   parameters.py    feasible physical constants (from cite/)
-tests/             pytest suite
-examples/          example_2x2.py
+tests/             pytest suite (35 tests)
+examples/          example_2x2.py, example_edge_scan.py
+scripts/           reproduce.py (regenerates all figures)
 ```
+
+### Engines and scaling
+
+| Engine | State | Scales to | Use |
+|---|---|---|---|
+| `RydbergReservoir` | state vector | large | closed dynamics, windowed memory |
+| `MeasurementFeedbackReservoir` | state vector | large | trajectory + control feedback |
+| `TrajectoryReservoir` | state vector (+ sparse H) | **4x4** | trajectory + classical-flip damping |
+| `DampedReservoir` | density matrix | ~3x3 | exact ensemble reference |
+
+The trajectory picture needs only a **state vector**: measurement collapses to a
+configuration and damping is a **classical bit flip** (`|r> -> |g>` with prob
+`gamma`), which equals amplitude damping on the post-measurement populations.
+The density matrix (4x4 ~ 68 GB) is the exact small-grid reference only.
+
+### Reproducing the figures
+
+```
+python scripts/reproduce.py --what all --grids 2x2,3x3   # -> figures/
+```
+Produces the edge scans (MC + NARMA vs gamma, tau, C6), the level-statistics
+plot (<r> vs interaction, with symmetry-breaking disorder), and the
+trajectory-vs-density-matrix validation.
 
 ## Usage
 
@@ -128,7 +160,8 @@ non-chaotic side, those needing nonlinearity the chaotic side.
 
 - [x] Controllable amplitude damping (Rydberg decay) for tunable fading memory.
 - [x] Benchmark tasks: NARMA; memory capacity; level-statistics diagnostic.
+- [x] State-vector trajectory engine with classical-flip damping + sparse
+      Hamiltonian (scales to 4x4).
 - [ ] Classical-map feedback (tunable edge of chaos) + quantum-bypass baseline.
-- [ ] Larger grids (sparse operators / Krylov propagation beyond ~12 sites).
 - [ ] Multi-level clouds (partial blockade, beyond the two-level superatom).
 - [ ] Mackey-Glass chaotic forecasting; partial-measurement scans.

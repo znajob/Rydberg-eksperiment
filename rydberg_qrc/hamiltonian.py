@@ -7,16 +7,31 @@ Delta(t),
 
 The interaction term is time-independent and built once at construction; the
 drive and detuning terms are assembled per call to :meth:`matrix`.
+
+Set ``sparse=True`` (default for >~12 sites) to build the operators with
+``scipy.sparse``; the dense matrix is then never formed, so state-vector
+evolution (``evolution.evolve_state``) scales to large grids such as 4x4.
 """
 
 import numpy as np
+import scipy.sparse as sp
 
 from .geometry import grid_positions, interaction_matrix
 from .operators import SX, N, embed
 
 
+def _embed_sparse(op2, site, num_sites):
+    """Embed a single-site 2x2 operator at ``site`` using sparse Kronecker products."""
+    op2 = sp.csr_matrix(op2, dtype=complex)
+    out = None
+    for i in range(num_sites):
+        m = op2 if i == site else sp.identity(2, dtype=complex, format="csr")
+        out = m if out is None else sp.kron(out, m, format="csr")
+    return out
+
+
 class RydbergHamiltonian:
-    def __init__(self, n, m, a, b, C6):
+    def __init__(self, n, m, a, b, C6, sparse=None):
         self.n = n
         self.m = m
         self.a = a
@@ -24,24 +39,30 @@ class RydbergHamiltonian:
         self.C6 = C6
         self.num_sites = n * m
         self.dim = 2 ** self.num_sites
+        if sparse is None:
+            sparse = self.num_sites > 12      # dense is fine up to ~12 sites
+        self.sparse = sparse
 
         self.positions = grid_positions(n, m, a, b)
         self.V = interaction_matrix(self.positions, C6)
 
-        # Embedded single-site operators (reused for Hamiltonian + readout).
-        self.sx = [embed(SX, i, self.num_sites) for i in range(self.num_sites)]
-        self.n_op = [embed(N, i, self.num_sites) for i in range(self.num_sites)]
+        embed_fn = _embed_sparse if sparse else embed
+        self.sx = [embed_fn(SX, i, self.num_sites) for i in range(self.num_sites)]
+        self.n_op = [embed_fn(N, i, self.num_sites) for i in range(self.num_sites)]
 
         # Time-independent pieces, precomputed.
         self._sum_sx = sum(self.sx)
         self._sum_n = sum(self.n_op)
-        self._H_int = np.zeros((self.dim, self.dim), dtype=complex)
+        if sparse:
+            self._H_int = sp.csr_matrix((self.dim, self.dim), dtype=complex)
+        else:
+            self._H_int = np.zeros((self.dim, self.dim), dtype=complex)
         for i in range(self.num_sites):
             for j in range(i + 1, self.num_sites):
-                self._H_int += self.V[i, j] * (self.n_op[i] @ self.n_op[j])
+                self._H_int = self._H_int + self.V[i, j] * (self.n_op[i] @ self.n_op[j])
 
     def matrix(self, omega, delta):
-        """Return the dense Hamiltonian for scalar ``omega`` and ``delta``."""
+        """Hamiltonian for scalar ``omega`` and ``delta`` (sparse if built sparse)."""
         return 0.5 * omega * self._sum_sx - delta * self._sum_n + self._H_int
 
     @property

@@ -23,6 +23,30 @@ def propagator(H, t):
     return expm(-1j * H * t)
 
 
+def unitary_eigh(H, t):
+    """Unitary ``exp(-i H t)`` for Hermitian ``H`` via eigendecomposition.
+
+    Faster than a general matrix exponential for dense Hermitian matrices.
+    """
+    E, V = np.linalg.eigh(H)
+    return (V * np.exp(-1j * E * t)) @ V.conj().T
+
+
+def evolve_state(psi, H, t):
+    """Evolve a state vector ``exp(-i H t) psi``.
+
+    Uses a Krylov action (``expm_multiply``) when ``H`` is sparse -- which never
+    forms the dense propagator, so it scales to large grids -- and a dense
+    matrix exponential otherwise.
+    """
+    import scipy.sparse as sp
+    from scipy.sparse.linalg import expm_multiply
+
+    if sp.issparse(H):
+        return expm_multiply(-1j * t * H, psi)
+    return expm(-1j * H * t) @ psi
+
+
 def propagate(psi0, H_func, times, **solver_kwargs):
     """Evolve ``psi0`` under a time-dependent Hamiltonian ``H_func(t)``.
 

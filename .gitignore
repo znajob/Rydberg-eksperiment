@@ -26,3 +26,6 @@ results/
 # Notes and cite
 note/
 cite/
+
+# Generated figures (reproducible via scripts/reproduce.py)
+figures/

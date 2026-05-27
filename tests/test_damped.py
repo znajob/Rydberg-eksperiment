@@ -6,13 +6,22 @@ from rydberg_qrc.train import memory_capacity
 
 
 def test_amplitude_damping_is_trace_preserving():
-    kraus = ch.amplitude_damping_kraus(0.3, 2)
-    # sum_k K_k^dagger K_k = I
-    acc = sum(K0.conj().T @ K0 + K1.conj().T @ K1 for K0, K1 in kraus) / 1
-    # each site contributes identity; product structure -> check per pair instead
-    for K0, K1 in kraus:
-        s = K0.conj().T @ K0 + K1.conj().T @ K1
-        assert np.allclose(s, np.eye(4))
+    K0, K1 = ch.amplitude_damping_kraus_2x2(0.3)
+    assert np.allclose(K0.conj().T @ K0 + K1.conj().T @ K1, np.eye(2))
+
+
+def test_local_kraus_matches_embedded():
+    # The cheap local (tensor) application equals the embedded-matrix version.
+    rng = np.random.default_rng(0)
+    A = rng.standard_normal((8, 8)) + 1j * rng.standard_normal((8, 8))
+    rho = A @ A.conj().T
+    rho /= np.trace(rho)
+    k2 = ch.amplitude_damping_kraus_2x2(0.4)
+    fast = ch.apply_amplitude_damping(rho.copy(), k2, num_sites=3)
+    slow = rho.copy()
+    for K0e, K1e in ch.amplitude_damping_kraus(0.4, 3):
+        slow = K0e @ slow @ K0e.conj().T + K1e @ slow @ K1e.conj().T
+    assert np.allclose(fast, slow)
 
 
 def test_amplitude_damping_relaxes_to_ground():

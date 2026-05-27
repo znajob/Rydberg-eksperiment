@@ -20,10 +20,9 @@ def coherent(rho, U):
     return U @ rho @ U.conj().T
 
 
-def amplitude_damping_kraus(gamma, num_sites):
-    """Embedded Kraus pairs ``(K0, K1)`` for per-site amplitude damping.
+def amplitude_damping_kraus_2x2(gamma):
+    """Single-site amplitude-damping Kraus operators in the {|g>, |r>} basis.
 
-    Single-site Kraus operators in the {|g>, |r>} basis are
     ``K0 = diag(1, sqrt(1-gamma))`` and ``K1 = sqrt(gamma) |g><r|``; ``gamma`` is
     the per-step decay probability. For a physical decay rate ``Gamma`` over a
     step ``tau`` use ``gamma = 1 - exp(-Gamma*tau)``.
@@ -32,13 +31,40 @@ def amplitude_damping_kraus(gamma, num_sites):
         raise ValueError("gamma must be in [0, 1]")
     K0 = np.array([[1.0, 0.0], [0.0, np.sqrt(1.0 - gamma)]], dtype=complex)
     K1 = np.array([[0.0, np.sqrt(gamma)], [0.0, 0.0]], dtype=complex)
+    return [K0, K1]
+
+
+def amplitude_damping_kraus(gamma, num_sites):
+    """Embedded Kraus pairs ``(K0, K1)`` for per-site amplitude damping.
+
+    Kept for reference/validation; :func:`apply_amplitude_damping` uses the
+    cheaper local (tensor-contraction) form instead.
+    """
+    K0, K1 = amplitude_damping_kraus_2x2(gamma)
     return [(embed(K0, i, num_sites), embed(K1, i, num_sites)) for i in range(num_sites)]
 
 
-def apply_amplitude_damping(rho, kraus):
-    """Apply per-site amplitude damping given embedded Kraus pairs."""
-    for K0, K1 in kraus:
-        rho = K0 @ rho @ K0.conj().T + K1 @ rho @ K1.conj().T
+def apply_local_kraus(rho, kraus2, site, num_sites):
+    """Apply single-site Kraus operators (``rho -> sum_k K_k rho K_k^dagger``).
+
+    Each ``K_k`` is a ``2x2`` matrix acting on ``site``; the contraction is done
+    on the reshaped density tensor in ``O(dim**2)`` rather than ``O(dim**3)``.
+    """
+    D = rho.shape[0]
+    t = rho.reshape((2,) * num_sites + (2,) * num_sites)
+    row, col = site, num_sites + site
+    out = np.zeros_like(t)
+    for K in kraus2:
+        tmp = np.moveaxis(np.tensordot(K, t, axes=([1], [row])), 0, row)
+        tmp = np.moveaxis(np.tensordot(K.conj(), tmp, axes=([1], [col])), 0, col)
+        out += tmp
+    return out.reshape(D, D)
+
+
+def apply_amplitude_damping(rho, kraus2, num_sites):
+    """Apply per-site amplitude damping given single-site Kraus ``kraus2``."""
+    for site in range(num_sites):
+        rho = apply_local_kraus(rho, kraus2, site, num_sites)
     return rho
 
 

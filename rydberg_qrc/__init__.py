@@ -9,6 +9,7 @@ from .hamiltonian import RydbergHamiltonian
 from .reservoir import RydbergReservoir, windowed_target
 from .feedback import MeasurementFeedbackReservoir
 from .damped import DampedReservoir
+from .trajectory import TrajectoryReservoir
 from .geometry import grid_positions, distance_matrix, interaction_matrix
 from .diagnostics import level_spacing_ratio
 from .tasks import narma, narma_input
@@ -28,6 +29,7 @@ __all__ = [
     "windowed_target",
     "MeasurementFeedbackReservoir",
     "DampedReservoir",
+    "TrajectoryReservoir",
     "level_spacing_ratio",
     "narma",
     "narma_input",
