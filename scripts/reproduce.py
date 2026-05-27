@@ -45,6 +45,13 @@ from rydberg_qrc.tasks import narma
 from rydberg_qrc.train import memory_capacity, task_nmse
 
 
+# Precomputed 4x4 bulk level-spacing ratio (Chebyshev interior filter, with
+# symmetry-breaking disorder, seed 0). Each point is ~18 min single-threaded, so
+# we store the results and overlay them rather than recompute. Reproduce with:
+#   level_curve(4, 4, [0.5, 2.0, 20.0])   # on a multicore machine
+PRECOMPUTED_4x4 = ([0.5, 2.0, 20.0], [0.548, 0.535, 0.547])
+
+
 def parse_grid(s):
     n, m = s.lower().split("x")
     return int(n), int(m)
@@ -179,7 +186,10 @@ def main():
     if args.what in ("all", "edges"):
         fig_edges(parse_grid(args.grid), args.out, args.steps)
     if args.what in ("all", "levelstats"):
-        fig_level_statistics([parse_grid(g) for g in args.grids.split(",")], args.out)
+        # Recompute the small-grid curves; overlay the precomputed 4x4 bulk points.
+        grids = [parse_grid(g) for g in args.grids.split(",") if g != "4x4"]
+        fig_level_statistics(grids, args.out,
+                             extra_points={"4x4 (Chebyshev, bulk)": PRECOMPUTED_4x4})
     if args.what in ("all", "trajectory"):
         fig_trajectory_validation(args.out)
 

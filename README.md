@@ -99,6 +99,15 @@ Produces the edge scans (MC + NARMA vs gamma, tau, C6), the level-statistics
 plot (<r> vs interaction, with symmetry-breaking disorder), and the
 trajectory-vs-density-matrix validation.
 
+**Level statistics scale further than the dynamics** (they need only the static
+spectrum). 2x2/3x3 use full diagonalization; 4x4 (65536 states) uses
+`level_spacing_ratio_chebyshev` -- a Jackson-Chebyshev interior filter that is
+matvec-only (no factorization, no dense 68 GB matrix, ~3 GB working set). It is
+CPU-bound: one 4x4 point is fast on a multicore machine but ~20-35 min with
+single-threaded scipy sparse matvecs (and longer at large C6, where the
+all-excited state stretches the spectrum and raises the polynomial degree). Run
+4x4 separately and overlay via `fig_level_statistics(..., extra_points=...)`.
+
 ## Usage
 
 ```python
