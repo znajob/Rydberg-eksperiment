@@ -1,0 +1,39 @@
+"""Quantum reservoir computing with a driven Rydberg-atom grid.
+
+Closed-system (unitary) simulation of the driven Rydberg Ising model on an
+``n x m`` grid. Lindblad dissipation and large-grid scaling are planned
+extensions.
+"""
+
+from .hamiltonian import RydbergHamiltonian
+from .reservoir import RydbergReservoir, windowed_target
+from .geometry import grid_positions, distance_matrix, interaction_matrix
+from . import parameters
+from .evolution import propagate_constant, propagate, propagator
+from .observables import (
+    rydberg_populations,
+    density_density,
+    connected_correlations,
+    feature_vector,
+)
+from .operators import ground_state
+
+__all__ = [
+    "RydbergHamiltonian",
+    "RydbergReservoir",
+    "windowed_target",
+    "parameters",
+    "grid_positions",
+    "distance_matrix",
+    "interaction_matrix",
+    "propagate_constant",
+    "propagate",
+    "propagator",
+    "rydberg_populations",
+    "density_density",
+    "connected_correlations",
+    "feature_vector",
+    "ground_state",
+]
+
+__version__ = "0.1.0"

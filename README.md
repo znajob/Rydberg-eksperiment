@@ -1,0 +1,106 @@
+# Rydberg Quantum Reservoir Computing
+
+Closed-system simulation of quantum reservoir computing with a driven
+Rydberg-atom grid. The reservoir is the driven Rydberg Ising model on an
+`n x m` grid; the current focus is the experimentally relevant `2x2` case
+(four traps on a rectangle).
+
+The accompanying note (`note/qrc_rydberg_note.tex`) develops the physics and
+the experimental setup this code targets.
+
+## Model
+
+In the rotating frame (`hbar = 1`), with a global drive `Omega(t)` and detuning
+`Delta(t)`,
+
+```
+H(t) = (Omega/2) sum_i sx_i  -  Delta sum_i n_i  +  sum_{i<j} V_ij n_i n_j,
+       V_ij = C6 / r_ij^6 .
+```
+
+This is the Hamiltonian of Bernien et al., Nature **551**, 579 (2017), Eq. 1.
+Lindblad dissipation is **not** implemented yet (planned), and the grid is
+general but validated at `n = m = 2`.
+
+### Each trap is a superatom
+
+In this experiment every trap holds `N ~ 100-200` atoms. In the
+single-excitation blockade limit a cloud behaves as a two-level **superatom**
+with collective Rabi frequency `sqrt(N) * Omega` (Dudin et al., Nature Physics
+**8**, 790 (2012); Honer et al., PRL **107**, 093601 (2011)). The four `2x2`
+sites are therefore superatoms, and `RydbergReservoir.from_physical(n_atoms=...)`
+applies the `sqrt(N)` enhancement.
+
+## Feasible parameters (from `cite/`)
+
+Defined and documented in `rydberg_qrc/parameters.py`.
+
+| Quantity | Value / range | Source |
+|---|---|---|
+| Rydberg state | `\|70 S_1/2>` (and higher n) | Bernien 2017 |
+| `C6 / 2pi` | `8.58e5 MHz um^6` (70S, fit) | Bernien 2017 |
+| Single-atom `Omega / 2pi` | `~2 MHz` (up to ~5 MHz) | Bernien 2017 / Dudin 2012 |
+| `Delta / 2pi` | tunable, `~ +/- 20 MHz` | Bernien 2017 |
+| Trap spacing `a, b` | `2.87 - 23 um` (blockade-relevant `3-9 um`) | Bernien 2017 |
+| Blockade radius `R_b` | `~9 um` at `Omega/2pi = 2 MHz` | Bernien 2017 |
+| Atoms per trap `N` | `100 - 200` (=> `sqrt(N) ~ 10-14`) | this experiment |
+| Step / quench time `tau` | `0.1 - 1 us` | Bernien / Dudin |
+| Coherence time | `<~ 2 us` (motional), set by setup | Dudin 2012 |
+
+**Units convention.** Internally the Hamiltonian is in angular rates (rad/us)
+and time in us, so the propagator is `exp(-i H t)` with no extra `2*pi`;
+distances are in um. `from_physical(...)` accepts MHz / um / us and converts.
+
+## Layout
+
+```
+rydberg_qrc/
+  operators.py     single-site operators + many-body embedding
+  geometry.py      grid positions, distances, V_ij = C6 / r^6
+  hamiltonian.py   RydbergHamiltonian: builds H(Omega, Delta)
+  evolution.py     unitary propagation (exp(-iHt) and ODE solver)
+  observables.py   populations, <n_i n_j>, feature vectors
+  reservoir.py     RydbergReservoir: input encoding + readout
+  train.py         ridge-regression readout + NRMSE
+  parameters.py    feasible physical constants (from cite/)
+tests/             pytest suite
+examples/          example_2x2.py
+```
+
+## Usage
+
+```python
+from rydberg_qrc import RydbergReservoir, windowed_target
+from rydberg_qrc.train import ridge_fit, predict, nrmse
+
+res = RydbergReservoir.from_physical(a_um=8.0, b_um=9.0, omega_mhz=2.0,
+                                     tau_us=0.1, n_atoms=150)
+X = res.run_windowed(inputs, window=5, multiplex=True)   # restart protocol
+```
+
+### Memory: continuous vs. restart
+
+A closed (unitary) reservoir has **no fading memory** — with no dissipation,
+information about each input is scrambled across the unbounded history with no
+decay, so a linear readout cannot isolate recent inputs (`run` gives NRMSE ~ 1
+for delayed recall). The **restart protocol** (`run_windowed`) resets the
+system and replays the last `window` inputs, giving a finite, well-defined
+memory; with temporal multiplexing the in-window inputs are recovered with
+NRMSE well below 0.1. Intrinsic fading memory will arrive with the Lindblad
+extension.
+
+## Tests / example
+
+```
+pip install -r requirements.txt    # numpy, scipy
+python -m pytest                   # 15 tests
+python examples/example_2x2.py     # memory profile with feasible parameters
+```
+
+## Roadmap
+
+- [ ] Lindblad master equation (decay + dephasing; Honer 2011 jump operators)
+      for intrinsic fading memory.
+- [ ] Larger grids (sparse operators / Krylov propagation beyond ~12 sites).
+- [ ] Multi-level clouds (partial blockade, beyond the two-level superatom).
+- [ ] Benchmark tasks: NARMA, Mackey-Glass.

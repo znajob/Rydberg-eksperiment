@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rydberg-qrc"
+version = "0.1.0"
+description = "Quantum reservoir computing with a driven Rydberg-atom grid"
+requires-python = ">=3.9"
+dependencies = ["numpy>=1.24", "scipy>=1.10"]
+
+[tool.setuptools]
+packages = ["rydberg_qrc"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
