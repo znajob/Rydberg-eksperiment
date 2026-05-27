@@ -9,6 +9,20 @@ and density-density correlations.
 import numpy as np
 
 
+def config_occupations(num_sites):
+    """Occupation pattern of every computational-basis configuration.
+
+    Returns a ``(2**num_sites, num_sites)`` array of 0/1, where row ``c`` gives
+    the Rydberg occupation of each site for basis state ``|c>`` (site 0 is the
+    most significant bit, matching the Kronecker ordering in ``operators``).
+    The computational basis *is* the occupation basis, so measuring all
+    occupations is a measurement in this basis with probabilities ``|psi|**2``.
+    """
+    c = np.arange(2 ** num_sites)
+    shifts = np.arange(num_sites - 1, -1, -1)
+    return ((c[:, None] >> shifts[None, :]) & 1).astype(float)
+
+
 def expectation(psi, op):
     """Real part of <psi|op|psi> (op is assumed Hermitian)."""
     return float(np.real(np.vdot(psi, op @ psi)))

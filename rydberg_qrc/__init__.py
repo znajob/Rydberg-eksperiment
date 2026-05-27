@@ -7,6 +7,7 @@ extensions.
 
 from .hamiltonian import RydbergHamiltonian
 from .reservoir import RydbergReservoir, windowed_target
+from .feedback import MeasurementFeedbackReservoir
 from .geometry import grid_positions, distance_matrix, interaction_matrix
 from . import parameters
 from .evolution import propagate_constant, propagate, propagator
@@ -22,6 +23,7 @@ __all__ = [
     "RydbergHamiltonian",
     "RydbergReservoir",
     "windowed_target",
+    "MeasurementFeedbackReservoir",
     "parameters",
     "grid_positions",
     "distance_matrix",
