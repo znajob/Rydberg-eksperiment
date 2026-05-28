@@ -104,6 +104,57 @@ def test_embed_batch_round_trip():
     X = np.array([[0.1, 0.2, 0.3, 0.4], [0.0, 0.5, 0.5, 1.0]])
     PHI = res.embed_batch(X)
     assert PHI.shape == (2, 2 * 10)
-    # Each row matches the per-datapoint embed.
     for i in range(2):
         assert np.allclose(PHI[i], res.embed(X[i]))
+
+
+def _kw(**extra):
+    base = dict(n=2, m=2, a=1.0, b=1.0, C6=2.0, omega=1.0, encoding="global_pulse",
+                input_scale=2.0, step_tau=0.5, n_probes=4)
+    base.update(extra)
+    return base
+
+
+def test_shot_noise_default_is_exact():
+    # Without ``n_shots`` the embedding stays the exact expectation value.
+    r0 = AnalogQRCReservoir(**_kw())
+    r1 = AnalogQRCReservoir(**_kw(n_shots=None, seed=0))
+    x = [0.1, 0.5, 0.3, 0.8]
+    assert np.allclose(r0.embed(x), r1.embed(x))
+
+
+def test_shot_noise_converges_to_exact():
+    # Large n_shots -> embedding matches exact within statistical error 1/sqrt(N).
+    x = [0.1, 0.5, 0.3, 0.8]
+    e_exact = AnalogQRCReservoir(**_kw()).embed(x)
+    e_shots = AnalogQRCReservoir(**_kw(n_shots=20000, seed=0)).embed(x)
+    # Per-feature std ~ 1/sqrt(20000) ~ 7e-3; allow several sigma.
+    assert np.max(np.abs(e_exact - e_shots)) < 0.05
+
+
+def test_shot_noise_reproducible_with_seed():
+    x = [0.2, 0.7, 0.1, 0.9]
+    a = AnalogQRCReservoir(**_kw(n_shots=200, seed=42)).embed(x)
+    b = AnalogQRCReservoir(**_kw(n_shots=200, seed=42)).embed(x)
+    assert np.allclose(a, b)
+
+
+def test_shot_noise_scaling_1_over_sqrt_N():
+    # Std of the sample-mean estimator scales as 1/sqrt(n_shots).
+    x = [0.3, 0.5, 0.7, 0.2]
+    sigmas = []
+    for N_s in (100, 1000):
+        r = AnalogQRCReservoir(**_kw(n_shots=N_s, seed=0))
+        samples = np.array([r.embed(x) for _ in range(40)])
+        sigmas.append(samples.std(axis=0).mean())
+    # sigma(100)/sigma(1000) should be ~sqrt(10) ~ 3.16 -- generous bracket.
+    ratio = sigmas[0] / sigmas[1]
+    assert 2.0 < ratio < 5.0
+
+
+def test_shot_noise_outputs_in_valid_range():
+    # Each sampled <Z_j> is the mean of n_shots Bernoulli +/- 1 outcomes, so
+    # the embedding is always in [-1, 1] regardless of the (small) n_shots.
+    r = AnalogQRCReservoir(**_kw(n_shots=30, seed=0))
+    e = r.embed([0.1, 0.5, 0.3, 0.8])
+    assert e.min() >= -1.0 - 1e-12 and e.max() <= 1.0 + 1e-12

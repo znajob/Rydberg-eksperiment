@@ -65,7 +65,7 @@ class AnalogQRCReservoir:
 
     def __init__(self, n=2, m=2, a=1.0, b=1.0, C6=1.0, omega=1.0, delta0=0.0,
                  encoding="local_pulse", input_scale=1.0, step_tau=1.0,
-                 n_probes=4, include_correlations=True):
+                 n_probes=4, include_correlations=True, n_shots=None, seed=None):
         if encoding not in ("global_pulse", "position", "local_pulse"):
             raise ValueError("encoding must be one of "
                              "'global_pulse', 'position', 'local_pulse'")
@@ -79,6 +79,12 @@ class AnalogQRCReservoir:
         self.step_tau = step_tau
         self.n_probes = n_probes
         self.include_correlations = include_correlations
+        # Shot-noise simulation: when ``n_shots`` is set, each probe draws
+        # ``n_shots`` projective measurements in the computational basis from
+        # the current ``|psi|^2`` and reports the sample-mean estimates of
+        # ``<Z_j>`` / ``<Z_j Z_k>`` (statistical error ~ ``1/sqrt(n_shots)``).
+        self.n_shots = n_shots
+        self._rng = np.random.default_rng(seed)
 
         # Base Hamiltonian; for ``position`` we rebuild the interaction term
         # per datapoint (but reuse the cached single-site operators below).
@@ -142,17 +148,37 @@ class AnalogQRCReservoir:
         psi[0] = 1.0
         return psi
 
+    def reset_rng(self, seed=None):
+        """Reset the internal shot-sampling RNG (useful for reproducible runs)."""
+        self._rng = np.random.default_rng(seed)
+
     def _probe(self, psi):
-        """Return ``<Z_j>`` and (optionally) ``<Z_j Z_k>`` for the current state."""
+        """Return ``<Z_j>`` and (optionally) ``<Z_j Z_k>`` for the current state.
+
+        If ``self.n_shots is None``: exact expectation values from ``|psi|^2``.
+        Else: sample-mean estimates from ``n_shots`` projective measurements
+        in the computational basis (paper convention ``Z_j = 2 n_j - I_j``).
+        """
         p = np.abs(psi) ** 2
-        nj = self._occ.T @ p
-        Zj = 2.0 * nj - 1.0
+        if self.n_shots is None:
+            nj = self._occ.T @ p
+            Zj = 2.0 * nj - 1.0
+            if not self.include_correlations:
+                return Zj
+            njk = np.einsum("ci,cj,c->ij", self._occ, self._occ, p)
+            j, k = self._pair_idx
+            ZjZk = 4.0 * njk[j, k] - 2.0 * (nj[j] + nj[k]) + 1.0
+            return np.concatenate([Zj, ZjZk])
+        # Shot-noise sampling: draw n_shots configurations, average single-shot
+        # values z_j = 2 n_j - 1 and z_j z_k (a single measurement gives both).
+        p = p / p.sum()
+        samples = self._rng.choice(self.H.dim, size=self.n_shots, p=p)
+        z = 2.0 * self._occ[samples] - 1.0          # (n_shots, num_sites) in {-1, +1}
+        Zj = z.mean(axis=0)
         if not self.include_correlations:
             return Zj
-        # <n_j n_k> = sum_c |psi_c|^2 * occ[c,j] * occ[c,k]
-        njk = np.einsum("ci,cj,c->ij", self._occ, self._occ, p)
         j, k = self._pair_idx
-        ZjZk = 4.0 * njk[j, k] - 2.0 * (nj[j] + nj[k]) + 1.0
+        ZjZk = (z[:, j] * z[:, k]).mean(axis=0)
         return np.concatenate([Zj, ZjZk])
 
     def _evolve_static(self, H, n_steps):
