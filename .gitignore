@@ -30,5 +30,3 @@ cite/
 # Generated figures (reproducible via scripts/reproduce.py)
 figures/
 
-# Notebooks
-notebooks/
