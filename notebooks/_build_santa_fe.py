@@ -156,10 +156,18 @@ print(f'train NMSE = {nmse(y[:ntr], pred_tr):.4f}')
 print(f'test  NMSE = {nmse(y[ntr:], pred_te):.4f}')""")
 
 # ----------------------------- 5. Plot predictions --------------------------
-md(r"""## 5. Predictions vs ground truth
+md(r"""## 5. Predictions vs ground truth (one-step, *teacher-forced*)
 
 A slice of the test set: the QRC tracks the bursts of the chaotic laser
-through the full range of the dynamics.""")
+through the full range of the dynamics.
+
+This is **one-step teacher-forced** prediction — every test window contains
+the *true* past values of the laser, and we predict only the next point.
+Errors *do not compound* from one prediction to the next. The paper does
+the same: Fig. 2(a) caption says "one-step prediction" and Fig. 2(b)
+overlays predictions on ground truth in exactly this mode. The harsher
+free-running test, where predictions feed back as inputs, lives in
+Section 9.""")
 
 code("""fig, ax = plt.subplots(figsize=(9, 3.2))
 n_show = min(200, len(y) - ntr)
@@ -344,8 +352,58 @@ axes[1].set_ylabel(f'wall-clock @ {shot_rate_hz:g} Hz (hours)')
 axes[1].set_title('Wall-clock estimate')
 plt.tight_layout(); plt.show()""")
 
-# ----------------------------- 9. Playground --------------------------------
-md(r"""## 9. Playground
+# ----------------------------- 9. Autonomous (closed-loop) -----------------
+md(r"""## 9. Autonomous (closed-loop) prediction
+
+The test in Section 5 keeps the model on a tight leash: every test window
+contains the *true* past, so a one-step error never feeds the next prediction.
+A much harder benchmark for a chaotic system is to ask the model to forecast
+*autonomously*: starting from one real window, slide forward by feeding
+each prediction back as the next step's input. For a genuinely chaotic
+attractor the autonomous trajectory must diverge from the truth after a
+finite *predictability horizon* — that horizon is the actual measure of
+how far this reservoir can forecast.
+
+The same trained ridge weights `w` are used (no retraining).""")
+
+code("""HORIZON = 120
+
+# Start from the first test window of REAL data; from there, feed predictions back.
+buf = X[ntr].copy()
+auto_pred = np.empty(HORIZON)
+for k in range(HORIZON):
+    phi = res.embed(buf)                       # exact (no shot noise) reservoir
+    yhat = float(phi @ w)
+    auto_pred[k] = yhat
+    buf = np.concatenate([buf[1:], [yhat]])    # slide window, append prediction
+
+true_cont = seg[ntr + WINDOW : ntr + WINDOW + HORIZON]
+
+# Predictability horizon: first step where |error| exceeds a threshold.
+err = np.abs(auto_pred - true_cont)
+THRESH = 0.2
+crossing = np.where(err > THRESH)[0]
+t_pred = int(crossing[0]) if len(crossing) else HORIZON
+print(f'predictability horizon (|err| first exceeds {THRESH}): {t_pred} steps')
+
+# Short-horizon NMSE -- comparable in scale to the teacher-forced number above.
+SHORT = 20
+auto_nmse_short = nmse(true_cont[:SHORT], auto_pred[:SHORT])
+print(f'autonomous NMSE over first {SHORT} steps: {auto_nmse_short:.3f}')
+print(f'(teacher-forced one-step NMSE for comparison: {nmse_qrc:.3f})')
+
+fig, ax = plt.subplots(figsize=(10, 3.4))
+tt = np.arange(HORIZON)
+ax.plot(tt, true_cont, 'k-', lw=1.4, label='truth')
+ax.plot(tt, auto_pred, 'r--', lw=1.0, label='autonomous prediction')
+ax.axvline(t_pred, ls=':', color='gray', alpha=0.8,
+           label=f'|err| > {THRESH} at t = {t_pred}')
+ax.set_xlabel('steps ahead'); ax.set_ylabel('intensity (a.u.)')
+ax.set_title('Free-running closed-loop prediction (same trained weights)')
+ax.legend(); plt.tight_layout(); plt.show()""")
+
+# ----------------------------- 10. Playground -------------------------------
+md(r"""## 10. Playground
 
 Edit the parameters below and re-run. Things worth trying:
 
@@ -387,8 +445,8 @@ print(f'grid {knobs[\"grid\"]}, window {knobs[\"WINDOW\"]}, '
       f'Omega={knobs[\"omega\"]}, Delta_max={knobs[\"input_scale\"]}, '
       f'tau={knobs[\"step_tau\"]}  ->  test NMSE = {nmse_play:.4f}')""")
 
-# ----------------------------- 10. References -------------------------------
-md(r"""## 10. References
+# ----------------------------- 11. References -------------------------------
+md(r"""## 11. References
 
 * M. Kornjača, H.-Y. Hu, C. Zhao, J. Wurtz, P. Weinberg, *et al.*,
   *Large-scale quantum reservoir learning with an analog quantum computer*,
