@@ -299,8 +299,142 @@ code("""# rng = np.random.default_rng(0)
 #     fresh.append(level_spacing_ratio_chebyshev(M, n_levels=300, seed=0))
 # print(dict(zip(C6_test, [round(x, 3) for x in fresh])))""")
 
-# -------- 8. Playground --------
-md(r"""## 8. Free-form playground
+# -------- 8. Experiment recipe --------
+md(r"""## 8. From simulation to experiment
+
+The settings below are what we would *recommend running on the apparatus* —
+chosen so the simulation, the experimental shots, and the linear-readout
+training all live in the same regime. Beneath the parameters we (i) show what
+the simulator predicts at those settings, then (ii) give the concrete
+experimental protocol.
+
+### 8.1 Recommended parameters
+
+| Quantity | Value | Why |
+|---|---|---|
+| Atoms | $^{133}$Cs (single isotope) | This setup |
+| Rydberg state | $\lvert nS_{1/2}\rangle$ or $\lvert nD\rangle$, $n\!\sim\!70$–$80$ | $R_b$ a few µm, lifetime tens of µs |
+| Atoms per trap | $N\!=\!100$–$200$ ($\sqrt N \approx 10$–$14$) | Superatom limit, collective Rabi $\sqrt N\,\Omega$ |
+| Geometry | rectangle $a\!=\!6$ µm, $b\!=\!8$ µm | Both sides $\lesssim R_b$; rectangle gives a useful coupling graph |
+| Single-atom Rabi | $\Omega/2\pi = 2$ MHz $\Rightarrow$ $\Omega_N/2\pi \approx 24$ MHz | Standard two-photon, well within Bernien-era reach |
+| Detuning bias | $\Delta_0/2\pi = 1$ MHz | Near-resonant, breaks symmetry |
+| Input scale | $\Delta_\text{in}/2\pi = \pm 3$ MHz (additive in $\Delta$) | $\sim\Omega_N$, gives input-dependent rotations |
+| Step time | $\tau = 0.1$ µs | $\Omega_N\tau\sim 15$ rad (mixing-rich), $V\tau$ moderate |
+| Damping | $\gamma\!\sim\!0.1$ per step | Near the optimum of the dissipative edge (Sec. 4) |
+| Readout | site-resolved fluorescence | Counts $\hat N^r_i$ per trap, per shot |
+| Shots / sequence | $S\!\sim\!10^3$ | Resolves $\langle n_i\rangle$ to $\sim 1/\sqrt S$ |
+
+*Note on $C_6$.* The code currently uses the Rb 70S coefficient fit from
+Bernien 2017 (`parameters.py`); for Cs at comparable $n$ this is the right
+**order of magnitude** but the absolute number should be replaced with the
+Cs value (e.g. from ARC) when calibrating against the actual apparatus. The
+dimensionless ratios $V\tau$, $\Omega\tau$, $V/\Omega$ — which set the
+reservoir regime — are controlled by your choice of $a,b,\tau$.""")
+
+code("""exp = dict(
+    n=2, m=2,
+    a_um=6.0, b_um=8.0,
+    state='70S',                 # see note above (Cs C6 to be plugged in later)
+    omega_mhz=2.0,
+    delta0_mhz=1.0,
+    input_scale_mhz=3.0,
+    tau_us=0.1,
+    n_atoms=150,
+    gamma=0.1,
+)
+res = DampedReservoir.from_physical(**exp)
+
+two_pi = 2 * np.pi
+iu = np.triu_indices(res.num_sites, 1)
+print(f'collective Rabi  Omega_N/2pi = {res.omega0/two_pi:.1f} MHz')
+print(f'blockade radius  R_b         = {(res.H.C6/res.omega0)**(1/6):.1f} um')
+print(f'V_ij/2pi (MHz)               = {(res.H.V[iu]/two_pi).round(2)}')
+print(f'per-step rotation Omega_N*tau= {res.omega0*res.tau:.2f} rad')
+print(f'per-step damping gamma       = {res.gamma} (~Rydberg decay over tau)')""")
+
+md(r"""### 8.2 What the simulation predicts at those parameters
+
+We drive the reservoir with a uniform random input on $[0,\tfrac12]$ (kept low
+to keep NARMA stable) and read out the site populations and pairwise
+correlations. Expect a useful (non-trivial) **memory capacity** out to a few
+delays, a moderate **NARMA-2 NMSE**, and per-site populations that visibly
+track the input. These are the curves a working experimental shot should
+reproduce in expectation.""")
+
+code("""rng = np.random.default_rng(0)
+u = 0.5 * rng.random(1200)
+y = narma(u, order=2)
+
+X = res.run(u, washout=80)
+mc_per, mc_total = memory_capacity(X, u, 80, max_delay=8)
+nmse = task_nmse(X, y, washout=80)
+print(f'memory capacity (max delay 8):   MC = {mc_total:.2f}')
+print(f'NARMA-2 NMSE:                    {nmse:.3f}')
+
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11, 3.4))
+ax1.bar(range(len(mc_per)), mc_per)
+ax1.set_xlabel(r'delay $\\tau$'); ax1.set_ylabel(r'$MC_\\tau$')
+ax1.set_title(f'Memory profile  (total MC = {mc_total:.2f})')
+
+# A short time slice of <n_i> for the four superatoms.
+n_traces = X[:80, 1:5]
+for i in range(4):
+    ax2.plot(n_traces[:, i], label=f'site {i}', lw=1)
+ax2.set_xlabel('step'); ax2.set_ylabel(r'$\\langle n_i\\rangle$')
+ax2.set_title('Per-site populations (input-tracking)')
+ax2.legend(ncol=4, fontsize=8); plt.tight_layout(); plt.show()""")
+
+md(r"""### 8.3 How to run the experiment
+
+A single experimental sequence (one shot of length $T$):
+
+1. **Load** the four tweezers from the MOT, $N\!\approx\!150$ Cs atoms each
+   (Poissonian; the $\sqrt N$ spread is *recorded*, not noise — see §3 of the
+   note). Optically pump to a clean $m_F$ sub-level on the ground manifold.
+2. **Calibrate $\Omega_N$** once per session by driving a single trap to
+   resonance and measuring its Rabi oscillation; verify $\sqrt N$
+   enhancement and choose $n$ so that $R_b\!\sim\!\max(a,b)$.
+3. **Inject the input.** For step $k = 1, \dots, T$:
+   * Set $\Omega(t)=\Omega^{(0)}$, $\Delta(t)=\Delta_0 + s\,u_k$ for a
+     window of duration $\tau\!\approx\!100$ ns. The drive is global; the
+     $\sqrt{N_i}$ spread already makes the four traps respond heterogeneously.
+   * Let the system evolve coherently — natural Rydberg decay during $\tau$
+     provides damping $\gamma = 1-\exp(-\Gamma\tau)$, where $\Gamma$ is the
+     Rydberg-state decay rate (set by the chosen $n$). Tune $n$ (hence $\Gamma$)
+     and $\tau$ to sit near the optimum of §4.
+   * **Measure all Rydberg occupations** by site-resolved fluorescence;
+     record the bit pattern $m_k = (b_1,\dots,b_4)$.
+   * **Re-prepare** the next initial state from $m_k$: either repump everything
+     to $|g\rangle$ (simple, then re-prepare any biased state) or, for the
+     genuine trajectory picture (§5), prepare each trap in the *measured*
+     state with an extra classical bit flip toward $|g\rangle$ with probability
+     $\gamma$ — that single classical operation is the entire damping channel.
+4. **Average over $S\!\sim\!10^3$ shots** of the *same* input sequence to
+   estimate $\langle n_i\rangle_k$ and $\langle n_i n_j\rangle_k$ — the feature
+   vector $\mathbf{x}_k$.
+5. **Train the readout offline.** Ridge regression on the design matrix
+   $X=[\mathbf{x}_1;\dots;\mathbf{x}_T]$ versus the target sequence (NARMA, STM,
+   …). Use a washout of $\sim 50$ steps.
+
+### 8.4 Practical tips & honest caveats
+
+* **Single-atom resolved imaging is a major asset.** It lets you record the
+  position of every Rydberg excitation each shot, turning the cloud's
+  position/number disorder into a measured (rather than averaged) resource
+  — see §6 of the note.
+* **Sit at the dissipative edge.** Sec. 4 shows $\gamma\!\approx\!0.05$–$0.2$ is
+  optimal here. Choose $n$ and $\tau$ accordingly; if natural decay is too
+  slow, you can implement extra damping as a *classical* probabilistic reset
+  after the measurement (the simulator's `damp_prob`).
+* **Disorder breaks symmetry**, both physically (positions, $\sqrt n$ loading)
+  and for the chaos diagnostic (Sec. 7). Do *not* engineer it away — record it.
+* **Watch the Rydberg lifetime budget.** Total sequence time $T\tau$ should
+  stay within a few times the Rydberg lifetime; otherwise atom loss
+  dominates. For $n\!\sim\!70$, $\tau\!=\!0.1$ µs, that's $T\!\lesssim$ a few
+  hundred steps per uninterrupted sequence (with re-loading between).""")
+
+# -------- 9. Playground --------
+md(r"""## 9. Free-form playground
 
 Edit the parameters below and re-run. Everything here is the *dissipative*
 2x2 reservoir on benchmarked tasks.

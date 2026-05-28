@@ -16,16 +16,20 @@ SZ = np.array([[1, 0], [0, -1]], dtype=complex)
 N = np.array([[0, 0], [0, 1]], dtype=complex)  # Rydberg number n = |r><r|
 
 
-def embed(op, site, num_sites):
+def embed(op, site, num_sites, with_for=False):
     """Embed a single-site operator ``op`` acting on ``site`` into the
     full ``2**num_sites``-dimensional Hilbert space (identity elsewhere)."""
     if not 0 <= site < num_sites:
         raise IndexError(f"site {site} out of range for {num_sites} sites")
-    mats = [I2] * num_sites
-    mats[site] = np.asarray(op, dtype=complex)
-    out = mats[0]
-    for mat in mats[1:]:
-        out = np.kron(out, mat)
+    if with_for:
+        mats = [I2] * num_sites
+        mats[site] = np.asarray(op, dtype=complex)
+        out = mats[0]
+        for mat in mats[1:]:
+            out = np.kron(out, mat)
+    else:
+        out = np.kron(np.kron(np.eye(2**site), np.asarray(op)),
+                      np.eye(2**(num_sites-site-1)))
     return out
 
 
