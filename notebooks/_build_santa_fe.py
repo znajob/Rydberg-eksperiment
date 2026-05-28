@@ -165,9 +165,12 @@ This is **one-step teacher-forced** prediction — every test window contains
 the *true* past values of the laser, and we predict only the next point.
 Errors *do not compound* from one prediction to the next. The paper does
 the same: Fig. 2(a) caption says "one-step prediction" and Fig. 2(b)
-overlays predictions on ground truth in exactly this mode. The harsher
-free-running test, where predictions feed back as inputs, lives in
-Section 9.""")
+overlays predictions on ground truth in exactly this mode. The official
+[QuEra QRC tutorial](https://github.com/QuEraComputing/QRC-tutorials)
+(`QRC Demo Timeseries.ipynb`) is also teacher-forced — its `test_features`
+are sliced directly from the ground-truth `test_data`, and the plotted
+predictions are `model(test_features)`. The harsher free-running test,
+where predictions feed back as inputs, lives in Section 9.""")
 
 code("""fig, ax = plt.subplots(figsize=(9, 3.2))
 n_show = min(200, len(y) - ntr)
@@ -364,6 +367,10 @@ attractor the autonomous trajectory must diverge from the truth after a
 finite *predictability horizon* — that horizon is the actual measure of
 how far this reservoir can forecast.
 
+Neither the paper nor the [QuEra QRC tutorial](https://github.com/QuEraComputing/QRC-tutorials)
+runs this test — both report only the teacher-forced one-step NMSE — so
+the result below goes beyond what the published numbers tell you.
+
 The same trained ridge weights `w` are used (no retraining).""")
 
 code("""HORIZON = 120
@@ -453,6 +460,13 @@ md(r"""## 11. References
   [arXiv:2407.02553](https://arxiv.org/abs/2407.02553) (2024).
   This notebook reproduces the global-pulse encoding of their Fig. 2 on
   the Santa Fe laser time series.
+
+* QuEra Computing, *QRC-tutorials* — companion Julia/Bloqade notebooks for
+  the paper above:
+  [github.com/QuEraComputing/QRC-tutorials](https://github.com/QuEraComputing/QRC-tutorials).
+  `QRC Demo Timeseries.ipynb` is the closest reference for this notebook;
+  it uses the same one-step teacher-forced protocol on the Santa Fe laser
+  (verified by inspecting their `test_features` / `model(test_features)`).
 
 * A. S. Weigend and N. A. Gershenfeld (eds.),
   *Time Series Prediction: Forecasting the Future and Understanding the Past*
