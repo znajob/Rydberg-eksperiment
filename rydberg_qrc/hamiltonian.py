@@ -61,9 +61,26 @@ class RydbergHamiltonian:
             for j in range(i + 1, self.num_sites):
                 self._H_int = self._H_int + self.V[i, j] * (self.n_op[i] @ self.n_op[j])
 
-    def matrix(self, omega, delta):
-        """Hamiltonian for scalar ``omega`` and ``delta`` (sparse if built sparse)."""
-        return 0.5 * omega * self._sum_sx - delta * self._sum_n + self._H_int
+    def matrix(self, omega, delta, delta_local=None):
+        """Hamiltonian for scalar ``omega`` and ``delta`` (sparse if built sparse).
+
+        ``delta_local`` (length-``num_sites`` array, optional) adds a
+        site-dependent detuning offset ``- sum_j delta_local[j] n_j`` on top of
+        the uniform ``delta`` -- the local-pulse term ``alpha_j Delta_l`` of
+        Kornjaca et al. (arXiv:2407.02553), Eq. (1).
+        """
+        H = 0.5 * omega * self._sum_sx - delta * self._sum_n + self._H_int
+        if delta_local is None:
+            return H
+        delta_local = np.asarray(delta_local)
+        if len(delta_local) != self.num_sites:
+            raise ValueError(
+                f"delta_local must have {self.num_sites} entries, got {len(delta_local)}"
+            )
+        for j, dj in enumerate(delta_local):
+            if dj != 0.0:
+                H = H - dj * self.n_op[j]
+        return H
 
     @property
     def interaction_term(self):

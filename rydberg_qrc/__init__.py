@@ -10,6 +10,7 @@ from .reservoir import RydbergReservoir, windowed_target
 from .feedback import MeasurementFeedbackReservoir
 from .damped import DampedReservoir
 from .trajectory import TrajectoryReservoir
+from .analog_qrc import AnalogQRCReservoir, sliding_windows
 from .geometry import grid_positions, distance_matrix, interaction_matrix
 from .diagnostics import level_spacing_ratio
 from .tasks import narma, narma_input
@@ -30,6 +31,8 @@ __all__ = [
     "MeasurementFeedbackReservoir",
     "DampedReservoir",
     "TrajectoryReservoir",
+    "AnalogQRCReservoir",
+    "sliding_windows",
     "level_spacing_ratio",
     "narma",
     "narma_input",
