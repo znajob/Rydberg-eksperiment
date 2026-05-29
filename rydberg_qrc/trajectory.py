@@ -25,9 +25,11 @@ _DENSE_CACHE_DIM = 512   # cache the per-step unitaries up to this Hilbert dim
 class TrajectoryReservoir:
     def __init__(self, n=2, m=2, a=1.0, b=1.0, C6=1.0, tau=1.0, omega0=1.0,
                  delta0=0.0, input_scale=1.0, damp_prob=0.0, encode="delta",
-                 sparse=None):
+                 meas_every=1, sparse=None):
         if encode not in ("delta", "omega"):
             raise ValueError("encode must be 'delta' or 'omega'")
+        if meas_every < 1:
+            raise ValueError("meas_every must be >= 1")
         self.H = RydbergHamiltonian(n, m, a, b, C6, sparse=sparse)
         self.tau = tau
         self.omega0 = omega0
@@ -35,6 +37,7 @@ class TrajectoryReservoir:
         self.input_scale = input_scale
         self.damp_prob = damp_prob
         self.encode = encode
+        self.meas_every = meas_every
         self.num_sites = self.H.num_sites
         self.dim = self.H.dim
         self._shifts = np.arange(self.num_sites - 1, -1, -1)
@@ -77,13 +80,26 @@ class TrajectoryReservoir:
         return np.where(flip, 0, bits)
 
     def run_trajectory(self, inputs, rng=None, U_seq=None):
-        """One shot: returns the ``(len(inputs), num_sites)`` measured occupations."""
+        """One shot. Returns ``(n_meas, num_sites)`` measured occupations, with
+        ``n_meas = len(inputs) // meas_every`` — one row per measurement event.
+
+        When ``meas_every > 1`` the state evolves coherently under
+        ``U(u_{kM+1}) ... U(u_{(k+1)M})`` between consecutive measurements, so
+        single-step features carry memory across ``meas_every`` inputs (the
+        every-step limit ``meas_every=1`` is the maximally-dissipative regime
+        where ``T = |U|^2`` is doubly stochastic).
+        """
         rng = np.random.default_rng() if rng is None else rng
         psi = np.zeros(self.dim, dtype=complex)
         psi[0] = 1.0
-        occ = np.empty((len(inputs), self.num_sites))
-        for k, u in enumerate(inputs):
-            psi = self._evolve(psi, u, U=None if U_seq is None else U_seq[k])
+        M = self.meas_every
+        n_meas = len(inputs) // M
+        occ = np.empty((n_meas, self.num_sites))
+        for k in range(n_meas):
+            for j in range(M):
+                idx = k * M + j
+                psi = self._evolve(psi, inputs[idx],
+                                   U=None if U_seq is None else U_seq[idx])
             prob = np.abs(psi) ** 2
             c = rng.choice(self.dim, p=prob / prob.sum())
             bits = self._classical_damp(self._bits(c), rng)        # classical damping
@@ -96,23 +112,26 @@ class TrajectoryReservoir:
                  include_correlations=True):
         """Average occupations (and pair products) over shots -> feature matrix.
 
-        Returns bias, ``<n_i>``, and (optionally) the upper-triangle ``<n_i n_j>``.
+        Returns one row per measurement event, i.e. shape
+        ``(len(inputs) // meas_every, n_features)``: bias, ``<n_i>``, and
+        (optionally) the upper-triangle ``<n_i n_j>``.
         """
         rng = np.random.default_rng() if rng is None else rng
         U_seq = None
         if (not self.H.sparse) and self.dim <= _DENSE_CACHE_DIM:
             U_seq = [unitary_eigh(self.H.matrix(*self.drive_params(u)), self.tau)
                      for u in inputs]
-        T = len(inputs)
-        occ_sum = np.zeros((T, self.num_sites))
-        corr_sum = np.zeros((T, self.num_sites, self.num_sites)) if include_correlations else None
+        n_meas = len(inputs) // self.meas_every
+        occ_sum = np.zeros((n_meas, self.num_sites))
+        corr_sum = (np.zeros((n_meas, self.num_sites, self.num_sites))
+                    if include_correlations else None)
         for _ in range(n_shots):
             o = self.run_trajectory(inputs, rng, U_seq=U_seq)
             occ_sum += o
             if include_correlations:
                 corr_sum += o[:, :, None] * o[:, None, :]
         occ = occ_sum / n_shots
-        parts = [np.ones((T, 1)), occ]
+        parts = [np.ones((n_meas, 1)), occ]
         if include_correlations:
             iu = np.triu_indices(self.num_sites, 1)
             parts.append((corr_sum / n_shots)[:, iu[0], iu[1]])
