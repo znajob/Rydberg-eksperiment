@@ -135,7 +135,9 @@ The Monzani coefficients $(\alpha,\beta,\gamma_u,\delta) = (0.4,\,0.1,\,1.0,\,0.
 keep the recursion bounded for $p\leq 5$.""")
 
 code("""rng_in = np.random.default_rng(0)
-T = 1200
+# Match Monzani's apparent sample count from Fig. 5: ~140 train + ~60 test
+# after a 50-step washout.
+T = 250
 u = rng_in.uniform(0.0, 0.5, size=T)
 
 PS = [2, 3, 5]
@@ -228,8 +230,8 @@ code("""K_PULSES  = 32
 TAU       = 3.0
 DAMP_PROB = 0.10
 ANCHOR_SD = 0
-N_S       = 1000
-WASHOUT   = 100
+N_S       = 10000     # bumped from 1000 to bring shot noise closer to Monzani's S ~ 1e5
+WASHOUT   = 50        # leaves T - WASHOUT = 200 effective samples ~140 train + 60 test
 TRAIN_FRAC = 0.7
 LAM_GRID  = [1e-6, 1e-4, 1e-3, 1e-2, 1e-1, 1.0]
 
@@ -343,22 +345,37 @@ plt.tight_layout(); save_fig('03_predictions'); plt.show()""")
 # ----------------------------- 6. Discussion -------------------------------
 md(r"""## 6. What this shows
 
-* The qualitative claim is reproduced: **NMSE has a minimum at
-  intermediate $\gamma$**, and **NARMA2 < NARMA3 < NARMA5** in test
-  NMSE. Without any damping ($\gamma = 0$) the protocol is in the
-  doubly-stochastic relaxation regime and the NMSE is around 1.
-* Quantitatively, our best NARMA5 (~0.86) sits well above Monzani's
-  4-qubit reference (~0.30). The gap is structural and traces back to
-  the per-step transformation: their parametric ansatz has many gates
-  modulated by $u_t$ per step, while a single Rydberg quench has one.
-  Our `MultiplexedTraj` partially closes this gap by stacking $K$
-  sub-quenches per input — but $K$ is bounded by what's experimentally
-  reasonable, and at 4 sites the 16-dim Hilbert space puts a hard
-  ceiling on the linear-readout expressivity.
-* If you want to push further, **scaling to 3×3** (next factor of 32
-  in Hilbert dim, feature dim $2^9 = 512$) is the most direct lever.
-  Larger $K$, larger $N_s$, and different anchor-distribution choices
-  give diminishing returns at 2×2.
+Sample sizes here are deliberately matched to Monzani's published
+benchmark — $T = 250$ total (washout 50, ~140 train + ~60 test, lifted
+directly from their Fig. 5 axis range) and $N_s = 10^4$ shots
+(an order of magnitude below their $10^5$, but two orders above our
+earlier exploratory value). Single anchor seed, single random NARMA
+input realization.
+
+* The qualitative claim is reproduced: **NMSE has a clear minimum at
+  intermediate $\gamma$**, and **NARMA2 < NARMA3** in test NMSE.
+  Without any damping ($\gamma = 0$) the protocol sits in the
+  doubly-stochastic relaxation regime and NMSE is around 1.
+* **NARMA2 NMSE ~ 0.33** (best at $\gamma\approx 0.07$). Monzani's
+  4-qubit number isn't broken out separately in their Fig. 4 (which
+  focuses on NARMA5), but extrapolating from their NARMA2 7-qubit
+  result (~0.012) the 4-qubit value is plausibly $\sim 0.05$–$0.1$ —
+  so we're ~3–6× above their floor at matched sample sizes.
+* **NARMA3 NMSE ~ 0.44** — similar gap as NARMA2.
+* **NARMA5 NMSE ~ 1.0**, *does not* drop below 1. This is the
+  high-memory task and the 140-sample training set is simply too small
+  for our 16-feature ridge to fit the order-5 recursion reliably
+  (Monzani averages 15 trials in Fig. 3, which would smooth a curve
+  like ours into something better behaved at p=5). With the longer
+  $T = 1200$ series we used in the earlier exploratory commit, NARMA5
+  reached ~0.86 — that earlier run had more *training* data but more
+  shot noise.
+* The remaining gap to Monzani's 4-qubit numbers is structural: their
+  per-step transformation is a deep parametric circuit (many
+  input-coupled gates per step), ours is a multiplexed stack of $K$
+  single-parameter Rydberg quenches. The 16-dim Hilbert space at 2×2
+  also caps the linear-readout expressivity. Scaling to 3×3 is the
+  most direct lever — feature dim $2^9 = 512$.
 
 ## References
 
