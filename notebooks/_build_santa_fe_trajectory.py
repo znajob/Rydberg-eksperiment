@@ -200,22 +200,36 @@ print('<n_i> range:                       ',
 # ----------------------------- 4. Look at the features ---------------------
 md(r"""## 4. What the reservoir features look like
 
-For each site we plot $\langle n_i\rangle_k$ vs the macro-step index $k$,
-overlaid on the corresponding chunk-average of the input (the average of
-the $M$ inputs absorbed before measurement $k$). The features are smooth
-(they're averages over $N_s$ shots) and clearly track the input —
-that's the reservoir *responding* to the drive.""")
+A 2D density plot of the trajectory-averaged feature matrix $\Phi$ vs
+macro-step index $k$. Top: the chunk-average of the input over each
+measurement block (the inputs $u_t$ absorbed before the $k$-th
+measurement). Bottom: a row per non-trivial feature
+($\langle n_i\rangle$ and $\langle n_i n_j\rangle$; the constant bias
+column is omitted). The features are smooth (trajectory-averaged over
+$N_s$ shots) and the response to input bursts is visible as horizontal
+bands of higher occupation — that's the reservoir tracking the drive.""")
 
-code("""fig, axes = plt.subplots(2, 1, figsize=(9, 4.6), sharex=True)
-# Chunk-average of inputs over each measurement block.
+code("""n_sites = res.num_sites
+labels = ([f'<n_{i}>' for i in range(n_sites)] +
+          [f'<n_{i}n_{j}>' for i in range(n_sites) for j in range(i+1, n_sites)])
 u_block_mean = seg[:n_meas * MEAS_EVERY].reshape(n_meas, MEAS_EVERY).mean(axis=1)
-axes[0].plot(u_block_mean, color='k', lw=0.7, label='input (block-avg)')
-axes[0].set_ylabel('input'); axes[0].legend(loc='upper right')
 
-for i in range(res.num_sites):
-    axes[1].plot(PHI[:, 1 + i], lw=0.7, label=f'<n_{i}>')
-axes[1].set_xlabel('measurement index k'); axes[1].set_ylabel('<n_i>_k')
-axes[1].legend(loc='upper right', ncol=res.num_sites, fontsize=8)
+fig, axes = plt.subplots(2, 1, figsize=(10, 5.0), sharex=True,
+                          gridspec_kw=dict(height_ratios=[1, 3]))
+axes[0].plot(u_block_mean, color='k', lw=0.8, label='input (block-avg)')
+axes[0].set_ylabel('input'); axes[0].legend(loc='upper right')
+axes[0].margins(x=0)
+
+# Feature heat-map: skip the bias column (constant 1) for contrast.
+F = PHI[:, 1:].T                    # shape (n_features, n_meas)
+im = axes[1].imshow(F, aspect='auto', cmap='magma_r', interpolation='nearest',
+                     extent=[-0.5, F.shape[1] - 0.5, F.shape[0] - 0.5, -0.5],
+                     vmin=0.0, vmax=max(0.5, F.max()))
+axes[1].set_yticks(range(len(labels)))
+axes[1].set_yticklabels(labels, fontsize=8)
+axes[1].set_xlabel('measurement index k')
+axes[1].set_ylabel('feature')
+fig.colorbar(im, ax=axes[1], orientation='vertical', pad=0.02, label='value')
 plt.tight_layout(); save_fig('02_trajectory_features'); plt.show()""")
 
 # ----------------------------- 5. Joint (K, gamma, k, lambda) sweep -------
@@ -242,10 +256,12 @@ sweep alongside the post-hoc ridge hyperparameters $(k,\lambda)$.
   We expect performance to roll over somewhere in $\gamma \in [0.1,\,0.5]$
   and degrade past that.
 
-The outer loop runs `len(M_grid) * len(gamma_grid) = 8 * 9 = 72` reservoir
-instantiations (each a full `run_mean` pass over the slice, ≈ 10 s at
-`N_s=1000`); the inner $(k, \lambda)$ ridge sweep is essentially free.
-Total wall ≈ 12 min — a `tqdm` bar tracks progress live.""")
+The outer loop runs `len(M_grid) * len(gamma_grid) = 10 * 13 = 130`
+reservoir instantiations (each a full `run_mean` pass over the slice,
+≈ 10 s at `N_s=1000`); the inner $(k, \lambda)$ ridge sweep is
+essentially free. The grids are deliberately denser near the previous
+optimum at $(K=6,\,\gamma=0.60,\,k=2,\,\lambda=10^{-4})$ to locate the
+basin precisely. Total wall ≈ 22 min — a `tqdm` bar tracks progress live.""")
 
 code("""def windowed(Phi, k):
     \"\"\"Stack rows t-k+1..t of Phi into rows of the regressor.\"\"\"
@@ -274,10 +290,10 @@ def eval_grid(Phi, M, k_grid, lam_grid):
             TE[i, j] = nmse(y[ntr:], predict(X[ntr:], w))
     return TE, TR
 
-M_grid     = [1, 2, 3, 4, 6, 8, 10, 12]
-gamma_grid = [0.00, 0.02, 0.05, 0.10, 0.15, 0.25, 0.40, 0.60, 0.90]
-k_grid     = [2, 4, 8, 12, 16, 24, 32, 48]
-lam_grid   = [1e-6, 1e-4, 1e-3, 1e-2, 1e-1, 1.0]
+M_grid     = [1, 2, 3, 4, 5, 6, 7, 8, 10, 12]
+gamma_grid = [0.00, 0.05, 0.10, 0.15, 0.25, 0.40, 0.50, 0.55, 0.60, 0.65, 0.70, 0.80, 0.90]
+k_grid     = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48]
+lam_grid   = [1e-6, 1e-5, 1e-4, 3e-4, 1e-3, 1e-2, 1e-1, 1.0]
 
 best_per_cell = np.full((len(M_grid), len(gamma_grid)), np.nan)
 best_kl       = np.full((len(M_grid), len(gamma_grid), 2), -1, dtype=int)
