@@ -80,6 +80,7 @@ import matplotlib.pyplot as plt
 from rydberg_qrc import TrajectoryReservoir
 from rydberg_qrc.train import ridge_fit, predict
 from rydberg_qrc.evolution import unitary_eigh
+from tqdm.auto import tqdm
 
 # Save every figure produced by this notebook to figures/santa_fe_trajectory/
 # so the results can be inspected without rerunning the simulation.
@@ -235,11 +236,16 @@ sweep alongside the post-hoc ridge hyperparameters $(k,\lambda)$.
   Hilbert space.
 * $\gamma$ interacts with $K$: longer coherent paths between collapses
   already carry more dephasing, so less explicit damping is needed.
+* At $\gamma$ near $1$ almost every measured $|r\rangle$ bit is flipped
+  back to $|g\rangle$ — the reservoir loses memory of the measured
+  configuration and the protocol effectively becomes `restart='ground'`.
+  We expect performance to roll over somewhere in $\gamma \in [0.1,\,0.5]$
+  and degrade past that.
 
-The outer loop runs `len(M_grid) * len(gamma_grid) = 8 * 5 = 40` reservoir
+The outer loop runs `len(M_grid) * len(gamma_grid) = 8 * 9 = 72` reservoir
 instantiations (each a full `run_mean` pass over the slice, ≈ 10 s at
 `N_s=1000`); the inner $(k, \lambda)$ ridge sweep is essentially free.
-Total wall ≈ 7 min.""")
+Total wall ≈ 12 min — a `tqdm` bar tracks progress live.""")
 
 code("""def windowed(Phi, k):
     \"\"\"Stack rows t-k+1..t of Phi into rows of the regressor.\"\"\"
@@ -269,31 +275,34 @@ def eval_grid(Phi, M, k_grid, lam_grid):
     return TE, TR
 
 M_grid     = [1, 2, 3, 4, 6, 8, 10, 12]
-gamma_grid = [0.00, 0.02, 0.05, 0.10, 0.15]
+gamma_grid = [0.00, 0.02, 0.05, 0.10, 0.15, 0.25, 0.40, 0.60, 0.90]
 k_grid     = [2, 4, 8, 12, 16, 24, 32, 48]
 lam_grid   = [1e-6, 1e-4, 1e-3, 1e-2, 1e-1, 1.0]
 
 best_per_cell = np.full((len(M_grid), len(gamma_grid)), np.nan)
 best_kl       = np.full((len(M_grid), len(gamma_grid), 2), -1, dtype=int)
 
+# Pre-build the index list so tqdm knows the total count up-front.
+cells = [(iM, M, ig, g) for iM, M in enumerate(M_grid)
+                         for ig, g in enumerate(gamma_grid)]
+pbar  = tqdm(cells, desc='(K, gamma) sweep', unit='cell')
 t_total = time.time()
-for iM, M in enumerate(M_grid):
-    for ig, g in enumerate(gamma_grid):
-        t0 = time.time()
-        res_g = TrajectoryReservoir(
-            n=2, m=2, a=1.0, b=1.0, C6=2.0,
-            omega0=1.0, delta0=0.0,
-            input_scale=2.0, tau=0.5,
-            meas_every=M, damp_prob=g, encode=ENCODE,
-        )
-        Phi_g = res_g.run_mean(seg, n_shots=N_S, rng=np.random.default_rng(0))
-        TE, _ = eval_grid(Phi_g, M, k_grid, lam_grid)
-        i_b, j_b = np.unravel_index(np.nanargmin(TE), TE.shape)
-        best_per_cell[iM, ig] = TE[i_b, j_b]
-        best_kl[iM, ig] = [i_b, j_b]
-        print(f'M={M:2d}, gamma={g:.2f}:  best test NMSE = {TE[i_b, j_b]:.4f}  '
-              f'at k={k_grid[i_b]:>2d}, lambda={lam_grid[j_b]:.1e}   '
-              f'({time.time() - t0:.1f}s)')
+for iM, M, ig, g in pbar:
+    t0 = time.time()
+    res_g = TrajectoryReservoir(
+        n=2, m=2, a=1.0, b=1.0, C6=2.0,
+        omega0=1.0, delta0=0.0,
+        input_scale=2.0, tau=0.5,
+        meas_every=M, damp_prob=g, encode=ENCODE,
+    )
+    Phi_g = res_g.run_mean(seg, n_shots=N_S, rng=np.random.default_rng(0))
+    TE, _ = eval_grid(Phi_g, M, k_grid, lam_grid)
+    i_b, j_b = np.unravel_index(np.nanargmin(TE), TE.shape)
+    best_per_cell[iM, ig] = TE[i_b, j_b]
+    best_kl[iM, ig] = [i_b, j_b]
+    pbar.set_postfix_str(
+        f'M={M:2d}, gamma={g:.2f}, NMSE={TE[i_b, j_b]:.3f}, '
+        f'k={k_grid[i_b]}, lam={lam_grid[j_b]:.0e}, dt={time.time()-t0:.1f}s')
 
 print(f'\\nTotal sweep wall: {time.time() - t_total:.1f}s')
 
