@@ -217,24 +217,29 @@ axes[1].set_xlabel('measurement index k'); axes[1].set_ylabel('<n_i>_k')
 axes[1].legend(loc='upper right', ncol=res.num_sites, fontsize=8)
 plt.tight_layout(); save_fig('02_trajectory_features'); plt.show()""")
 
-# ----------------------------- 5. Post-hoc (k, lambda) sweep ---------------
-md(r"""## 5. Post-hoc $(k,\lambda)$ sweep — pick the best window *and* regularization
+# ----------------------------- 5. Joint (K, gamma, k, lambda) sweep -------
+md(r"""## 5. Joint $(K, \gamma, k, \lambda)$ sweep — full operating-point search
 
-The reservoir was run *once*; the prediction window length $k$ and the
-ridge regularizer $\lambda$ are now pure post-processing hyperparameters.
-For each $(k,\lambda)$ we stack the last $k$ measurement features
-$[\Phi_{j-k+1},\dots,\Phi_j]$ as the regressor, target $u_{(j+1)M}$ (the
-first input of the next macro-block), train ridge on the first 70 % with
-that $\lambda$, and report test NMSE.
+Section 3 used the Section 2 defaults $K=\text{MEAS\_EVERY}$ and
+$\gamma=\text{DAMP\_PROB}$ as a starting point. Here we promote $K$ (the
+number of unitaries between projective measurements, "meas_every") and
+$\gamma$ (the post-measurement classical-flip rate, "damp_prob") into the
+sweep alongside the post-hoc ridge hyperparameters $(k,\lambda)$.
 
-This is the key advantage of this protocol over the global-pulse one:
-there the window is baked into the embedding and we'd have to re-run
-the quantum simulation for every candidate $k$.
+* $K=1$ is the maximally-dissipative limit ($T=|U|^2$ doubly stochastic);
+  expected to fail.
+* $K=2$–$4$ was the previous default — coherence accumulates between
+  collapses just enough for memory to survive.
+* $K\geq 6$ extends the coherent path; can help on inputs with
+  longer-range autocorrelation but eventually saturates the 16-dim
+  Hilbert space.
+* $\gamma$ interacts with $K$: longer coherent paths between collapses
+  already carry more dephasing, so less explicit damping is needed.
 
-A common pitfall: with a tiny $\lambda$ (e.g. $10^{-6}$) the best window
-length looks small ($k \sim 2$) because larger windows overfit. With a
-moderate $\lambda$ ($10^{-2}$–$10^{-1}$) much wider windows generalize
-and the test NMSE drops substantially.""")
+The outer loop runs `len(M_grid) * len(gamma_grid) = 8 * 5 = 40` reservoir
+instantiations (each a full `run_mean` pass over the slice, ≈ 10 s at
+`N_s=1000`); the inner $(k, \lambda)$ ridge sweep is essentially free.
+Total wall ≈ 7 min.""")
 
 code("""def windowed(Phi, k):
     \"\"\"Stack rows t-k+1..t of Phi into rows of the regressor.\"\"\"
@@ -247,47 +252,116 @@ def macro_targets(seg, k, n_meas, M):
 def nmse(yt, yp):
     return float(np.mean((yt - yp) ** 2) / np.var(yt))
 
-k_grid   = [2, 4, 8, 12, 16, 24, 32, 48]
-lam_grid = [1e-6, 1e-4, 1e-3, 1e-2, 1e-1, 1.0]
+def eval_grid(Phi, M, k_grid, lam_grid):
+    \"\"\"Return (test_nmse, train_nmse) over the (k, lambda) grid at fixed PHI / M.\"\"\"
+    TE = np.full((len(k_grid), len(lam_grid)), np.nan)
+    TR = np.full((len(k_grid), len(lam_grid)), np.nan)
+    n_meas = len(Phi)
+    for i, k in enumerate(k_grid):
+        X = windowed(Phi[:-1], k)
+        y = macro_targets(seg, k, n_meas, M)
+        if len(X) < 50: continue
+        ntr = int(TRAIN_FRAC * len(X))
+        for j, lam in enumerate(lam_grid):
+            w = ridge_fit(X[:ntr], y[:ntr], lam=lam)
+            TR[i, j] = nmse(y[:ntr], predict(X[:ntr], w))
+            TE[i, j] = nmse(y[ntr:], predict(X[ntr:], w))
+    return TE, TR
 
-TE = np.full((len(k_grid), len(lam_grid)), np.nan)
-TR = np.full((len(k_grid), len(lam_grid)), np.nan)
-for i, k in enumerate(k_grid):
-    X = windowed(PHI[:-1], k)
-    y = macro_targets(seg, k, n_meas, MEAS_EVERY)
-    if len(X) < 50: continue
-    ntr = int(TRAIN_FRAC * len(X))
-    for j, lam in enumerate(lam_grid):
-        w = ridge_fit(X[:ntr], y[:ntr], lam=lam)
-        TR[i, j] = nmse(y[:ntr], predict(X[:ntr], w))
-        TE[i, j] = nmse(y[ntr:], predict(X[ntr:], w))
+M_grid     = [1, 2, 3, 4, 6, 8, 10, 12]
+gamma_grid = [0.00, 0.02, 0.05, 0.10, 0.15]
+k_grid     = [2, 4, 8, 12, 16, 24, 32, 48]
+lam_grid   = [1e-6, 1e-4, 1e-3, 1e-2, 1e-1, 1.0]
 
-# Print the test grid.
-print('test NMSE (rows = k, cols = lambda):')
+best_per_cell = np.full((len(M_grid), len(gamma_grid)), np.nan)
+best_kl       = np.full((len(M_grid), len(gamma_grid), 2), -1, dtype=int)
+
+t_total = time.time()
+for iM, M in enumerate(M_grid):
+    for ig, g in enumerate(gamma_grid):
+        t0 = time.time()
+        res_g = TrajectoryReservoir(
+            n=2, m=2, a=1.0, b=1.0, C6=2.0,
+            omega0=1.0, delta0=0.0,
+            input_scale=2.0, tau=0.5,
+            meas_every=M, damp_prob=g, encode=ENCODE,
+        )
+        Phi_g = res_g.run_mean(seg, n_shots=N_S, rng=np.random.default_rng(0))
+        TE, _ = eval_grid(Phi_g, M, k_grid, lam_grid)
+        i_b, j_b = np.unravel_index(np.nanargmin(TE), TE.shape)
+        best_per_cell[iM, ig] = TE[i_b, j_b]
+        best_kl[iM, ig] = [i_b, j_b]
+        print(f'M={M:2d}, gamma={g:.2f}:  best test NMSE = {TE[i_b, j_b]:.4f}  '
+              f'at k={k_grid[i_b]:>2d}, lambda={lam_grid[j_b]:.1e}   '
+              f'({time.time() - t0:.1f}s)')
+
+print(f'\\nTotal sweep wall: {time.time() - t_total:.1f}s')
+
+# Global argmin across the 4D grid.
+iM_star, ig_star  = np.unravel_index(np.nanargmin(best_per_cell), best_per_cell.shape)
+ik_star, ilam_star = best_kl[iM_star, ig_star]
+M_BEST    = int(M_grid[iM_star])
+DAMP_BEST = float(gamma_grid[ig_star])
+K_BEST    = int(k_grid[ik_star])
+LAM       = float(lam_grid[ilam_star])
+NMSE_BEST = float(best_per_cell[iM_star, ig_star])
+print(f'\\nGLOBAL BEST:  M = {M_BEST}, gamma = {DAMP_BEST:.2f}, '
+      f'k = {K_BEST}, lambda = {LAM:.1e},  test NMSE = {NMSE_BEST:.4f}')""")
+
+code("""# Heat-map A: best test NMSE over (K, gamma), with each cell annotated.
+fig, ax = plt.subplots(figsize=(8, 4.4))
+im = ax.imshow(np.log10(np.clip(best_per_cell, 1e-3, 1.5)), aspect='auto',
+               cmap='viridis_r',
+               extent=[-0.5, len(gamma_grid) - 0.5, len(M_grid) - 0.5, -0.5])
+ax.set_xticks(range(len(gamma_grid))); ax.set_xticklabels([f'{g:.2f}' for g in gamma_grid])
+ax.set_yticks(range(len(M_grid)));     ax.set_yticklabels([str(M) for M in M_grid])
+ax.set_xlabel(r'damping $\\gamma$ (= damp_prob)')
+ax.set_ylabel(r'$K$ = meas_every (unitaries between measurements)')
+ax.set_title(f'min over (k, $\\\\lambda$) test NMSE  (N_s={N_S}, encode={ENCODE!r})')
+ax.plot(ig_star, iM_star, 'rx', markersize=16, markeredgewidth=3, label='global best')
+# Annotate cells.
+for iM in range(len(M_grid)):
+    for ig in range(len(gamma_grid)):
+        v = best_per_cell[iM, ig]
+        if np.isnan(v): continue
+        log_v = np.log10(np.clip(v, 1e-3, 1.5))
+        col = 'white' if log_v > -0.1 else 'black'
+        ax.text(ig, iM, f'{v:.2f}', ha='center', va='center', fontsize=8, color=col)
+ax.legend(loc='upper right', framealpha=0.85)
+plt.colorbar(im, ax=ax, label=r'log10(test NMSE)')
+plt.tight_layout(); save_fig('03a_M_damp_heatmap'); plt.show()""")
+
+code("""# Rebuild res / PHI at the global best so the downstream sections (6-9)
+# automatically use the best (K, gamma) operating point.
+res = TrajectoryReservoir(
+    n=2, m=2, a=1.0, b=1.0, C6=2.0,
+    omega0=1.0, delta0=0.0,
+    input_scale=2.0, tau=0.5,
+    meas_every=M_BEST, damp_prob=DAMP_BEST, encode=ENCODE,
+)
+PHI = res.run_mean(seg, n_shots=N_S, rng=np.random.default_rng(0))
+n_meas = len(PHI)
+
+# Heat-map B: (k, lambda) slice through the 4D grid at the global-best (M, gamma).
+TE_best, _ = eval_grid(PHI, M_BEST, k_grid, lam_grid)
+print(f'(k, lambda) test NMSE at the best (M={M_BEST}, gamma={DAMP_BEST:.2f}):')
 print('   k|lam ' + ''.join(f' {l:>9.1e}' for l in lam_grid))
 for i, k in enumerate(k_grid):
-    print(f'   {k:>5d}  ' + ''.join(f' {TE[i, j]:>9.4f}' for j in range(len(lam_grid))))
+    print(f'   {k:>5d}  ' + ''.join(f' {TE_best[i, j]:>9.4f}' for j in range(len(lam_grid))))
 
-i_best, j_best = np.unravel_index(np.nanargmin(TE), TE.shape)
-K_BEST, LAM = int(k_grid[i_best]), float(lam_grid[j_best])
-print(f'\\nBEST:  k = {K_BEST}, lambda = {LAM:.1e}, '
-      f'train NMSE = {TR[i_best, j_best]:.4f}, test NMSE = {TE[i_best, j_best]:.4f}')
-
-# Heat-map: log(test NMSE) clipped so the colour scale is informative.
+i_b, j_b = np.unravel_index(np.nanargmin(TE_best), TE_best.shape)
 fig, ax = plt.subplots(figsize=(7, 3.6))
-im = ax.imshow(np.log10(np.clip(TE, 1e-3, 1.5)), aspect='auto', cmap='viridis_r',
-               extent=[-0.5, len(lam_grid)-0.5, len(k_grid)-0.5, -0.5])
-ax.set_xticks(range(len(lam_grid)))
-ax.set_xticklabels([f'{l:.0e}' for l in lam_grid])
-ax.set_yticks(range(len(k_grid)))
-ax.set_yticklabels([str(k) for k in k_grid])
+im = ax.imshow(np.log10(np.clip(TE_best, 1e-3, 1.5)), aspect='auto', cmap='viridis_r',
+               extent=[-0.5, len(lam_grid) - 0.5, len(k_grid) - 0.5, -0.5])
+ax.set_xticks(range(len(lam_grid))); ax.set_xticklabels([f'{l:.0e}' for l in lam_grid])
+ax.set_yticks(range(len(k_grid)));   ax.set_yticklabels([str(k) for k in k_grid])
 ax.set_xlabel(r'ridge $\\lambda$'); ax.set_ylabel('window length k (macro-steps)')
-ax.set_title(f'log10(test NMSE), M={MEAS_EVERY}, N_s={N_S}, damp={DAMP_PROB}, '
-             f'encode={ENCODE!r}')
-ax.plot(j_best, i_best, 'rx', markersize=14, markeredgewidth=3, label='best')
+ax.set_title(f'(k, $\\\\lambda$) slice at M={M_BEST}, $\\\\gamma$={DAMP_BEST:.2f}, '
+             f'N_s={N_S}, encode={ENCODE!r}')
+ax.plot(j_b, i_b, 'rx', markersize=14, markeredgewidth=3, label='best')
 ax.legend(loc='upper right')
 plt.colorbar(im, ax=ax, label='log10(test NMSE)')
-plt.tight_layout(); save_fig('03_window_sweep_nmse'); plt.show()""")
+plt.tight_layout(); save_fig('03b_window_lambda_at_best'); plt.show()""")
 
 # ----------------------------- 6. Best-k predictions -----------------------
 md(r"""## 6. Predictions at the best $k$ (one-step, teacher-forced)
@@ -297,20 +371,20 @@ test step uses the *true* past features. Errors do not compound.""")
 
 code("""k = K_BEST
 X = windowed(PHI[:-1], k)
-y = macro_targets(seg, k, n_meas, MEAS_EVERY)
+y = macro_targets(seg, k, n_meas, M_BEST)
 ntr = int(TRAIN_FRAC * len(X))
 w = ridge_fit(X[:ntr], y[:ntr], lam=LAM)
 pred_te = predict(X[ntr:], w)
 nmse_te = nmse(y[ntr:], pred_te)
 
-# x-axis: micro-time. Test target j (j = ntr..len(X)-1) sits at micro-index (j+k)*M.
+# x-axis: micro-time. Test target j (j = ntr..len(X)-1) sits at micro-index (j+k)*M_BEST.
 fig, ax = plt.subplots(figsize=(10, 3.2))
 n_show = min(250, len(y) - ntr)
-t_te = (np.arange(ntr, ntr + n_show) + k) * MEAS_EVERY
+t_te = (np.arange(ntr, ntr + n_show) + k) * M_BEST
 ax.plot(t_te, y[ntr:ntr + n_show], 'k-', lw=1.2, label='truth (sampled at macro-bdys)')
 ax.plot(t_te, pred_te[:n_show], 'C3-', lw=0.9, alpha=0.85, label='trajectory QRC')
 ax.set_xlabel('t (within slice, micro-time)'); ax.set_ylabel('intensity (a.u.)')
-ax.set_title(f'k={k} macro-steps, M={MEAS_EVERY}, damp={DAMP_PROB}, '
+ax.set_title(f'k={k} macro-steps, M={M_BEST}, damp={DAMP_BEST:.2f}, '
              f'encode={ENCODE!r},  test NMSE = {nmse_te:.4f}')
 ax.legend(); plt.tight_layout(); save_fig('04_teacher_forced_predictions'); plt.show()""")
 
@@ -329,7 +403,7 @@ for N in shot_counts:
     dt = time.time() - t0
     nm_N = len(Phi_N)
     X = windowed(Phi_N[:-1], K_BEST)
-    y = macro_targets(seg, K_BEST, nm_N, MEAS_EVERY)
+    y = macro_targets(seg, K_BEST, nm_N, M_BEST)
     ntr = int(TRAIN_FRAC * len(X))
     w = ridge_fit(X[:ntr], y[:ntr], lam=LAM)
     nm = nmse(y[ntr:], predict(X[ntr:], w))
@@ -344,7 +418,7 @@ nmse_arr = np.array([r[2] for r in records])
 fig, ax = plt.subplots(figsize=(7, 3.4))
 ax.loglog(Ns_arr, nmse_arr, 'o-')
 ax.set_xlabel('N_s (trajectories)'); ax.set_ylabel('test NMSE')
-ax.set_title(f'Shot budget vs prediction quality, k={K_BEST}, M={MEAS_EVERY}')
+ax.set_title(f'Shot budget vs prediction quality, k={K_BEST}, M={M_BEST}, damp={DAMP_BEST:.2f}')
 ax.grid(True, which='both', alpha=0.3)
 plt.tight_layout(); save_fig('05_ns_sweep'); plt.show()""")
 
@@ -392,7 +466,7 @@ def macro_step_batch(psi, u_block, rng):
     return psi_new, phi
 
 # Pass 1: trajectories driven by truth, in macro-blocks of M inputs.
-M  = MEAS_EVERY
+M  = M_BEST
 nm = len(seg) // M
 rng = np.random.default_rng(SEED)
 psi = np.zeros((NS_AUTO, res.dim), dtype=complex); psi[:, 0] = 1.0
@@ -413,7 +487,7 @@ code("""# Pass 2: re-run trajectories from |g..g>; warm up with truth (macro blo
 # of M distinct inputs), then go autonomous (one prediction repeated M times).
 K_MAC_BOUND = ntr + K_BEST              # macro-step index where we start free-running
 HORIZON_MAC = 50                        # autonomous prediction horizon (macro-steps)
-M = MEAS_EVERY
+M = M_BEST
 
 rng = np.random.default_rng(SEED + 1)
 psi = np.zeros((NS_AUTO, res.dim), dtype=complex); psi[:, 0] = 1.0
@@ -457,18 +531,20 @@ ax.plot(tt, preds[:len(truths)], 'r--', lw=1.0, label='autonomous prediction')
 ax.axvline(t_pred, ls=':', color='gray', alpha=0.8,
            label=f'|err| > {THRESH} at macro-step {t_pred}')
 ax.set_xlabel(f'macro-steps after k = {K_MAC_BOUND}'); ax.set_ylabel('intensity (a.u.)')
-ax.set_title(f'Autonomous prediction (k={K_BEST}, M={MEAS_EVERY}, '
-             f'damp={DAMP_PROB}, N_s={NS_AUTO}, encode={ENCODE!r})')
+ax.set_title(f'Autonomous prediction (k={K_BEST}, M={M_BEST}, '
+             f'damp={DAMP_BEST:.2f}, N_s={NS_AUTO}, encode={ENCODE!r})')
 ax.legend(); plt.tight_layout(); save_fig('06_autonomous_prediction'); plt.show()""")
 
 # ----------------------------- 9. Playground -------------------------------
 md(r"""## 9. Playground
 
-Tweak any of the knobs below and re-run the cell.
+The Section 5 sweep located the global best $(K^*, \gamma^*, k^*,
+\lambda^*)$. Tweak the knobs below to compare arbitrary points against
+that operating point (`K_BEST`, `LAM`, etc.).
 
 * `meas_every` (M) — inputs absorbed between measurements. The most
   important knob: M = 1 lands you in the doubly-stochastic relaxation
-  regime where the readout is useless; M ≥ 4 typically recovers signal.
+  regime where the readout is useless; M in 2–6 typically recovers signal.
 * `damp_prob` — small (~0.02–0.1) helps avoid drifting into a saturated
   bitstring statistics; too large erases memory.
 * `encode` — `'delta'` vs `'omega'` channel for the input.
