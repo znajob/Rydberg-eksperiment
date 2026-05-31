@@ -447,8 +447,169 @@ ax.set_title(f'Shot budget vs prediction quality, k={K_BEST}, M={M_BEST}, damp={
 ax.grid(True, which='both', alpha=0.3)
 plt.tight_layout(); save_fig('05_ns_sweep'); plt.show()""")
 
-# ----------------------------- 8. Autonomous prediction --------------------
-md(r"""## 8. Autonomous (closed-loop) prediction
+# ----------------------------- 8. Measurement-budget Pareto ---------------
+md(r"""## 8. Measurement-budget Pareto front
+
+Section 7 swept $N_s$ at the single (global-best) operating point. But
+the atom-measurement cost is $N_s \times (T/M) \times n_{\text{sites}}$
+— *larger $M$ means fewer macro-step measurements per pass*, so high-$M$
+configs are more budget-efficient. Reusing the Section-5 sweep data
+(every $(M, \gamma)$ at $N_s=N_S$) together with the Section-7 sweep
+(every $N_s$ at the global best $M^*, \gamma^*$) gives a clear
+NMSE-vs-cost picture. The Pareto front is the lower envelope.""")
+
+code("""# Reuse cached results from Sections 5 and 7. No reservoir re-runs here.
+pts = []  # (atom_meas, nmse, label, source)
+# Section 5 cells (each at N_s = N_S, with their own argmin (k, lambda))
+for iM, M in enumerate(M_grid):
+    for ig, g in enumerate(gamma_grid):
+        nm = best_per_cell[iM, ig]
+        if np.isnan(nm): continue
+        am = N_S * (len(seg) // M) * res.num_sites
+        pts.append((am, nm, f'M={M}, g={g:.2f}', 'sweep'))
+# Section 7 N_s sweep at the global best
+for (N, _, nm, am) in records:
+    pts.append((am, nm, f'M={M_BEST}, N_s={N}', 'shots'))
+
+# Pareto front: sort by cost ascending, keep running minimum of NMSE.
+pts_sorted = sorted(pts, key=lambda r: r[0])
+best_so_far = np.inf; front = []
+for am, nm, lab, src in pts_sorted:
+    if nm < best_so_far:
+        best_so_far = nm
+        front.append((am, nm, lab, src))
+
+print('Pareto front (minimize atom-meas AND test NMSE):')
+print(f'   {"atom_meas":>11s}   {"NMSE":>7s}   {"config":>22s}   {"source":>6s}')
+for am, nm, lab, src in front:
+    print(f'   {am:>11,d}   {nm:>7.4f}   {lab:>22s}   {src:>6s}')
+
+fig, ax = plt.subplots(figsize=(8, 4.4))
+sweep_am = np.array([p[0] for p in pts if p[3] == 'sweep'])
+sweep_nm = np.array([p[1] for p in pts if p[3] == 'sweep'])
+shot_am  = np.array([p[0] for p in pts if p[3] == 'shots'])
+shot_nm  = np.array([p[1] for p in pts if p[3] == 'shots'])
+ax.scatter(sweep_am, sweep_nm, s=22, c='C0', alpha=0.5,
+           label=f'Section-5 (M, gamma) cells @ N_s={N_S}')
+ax.scatter(shot_am, shot_nm, s=44, c='C3', marker='s',
+           label=f'Section-7 N_s sweep @ M={M_BEST}, gamma={DAMP_BEST:.2f}')
+front_am = np.array([p[0] for p in front])
+front_nm = np.array([p[1] for p in front])
+ax.plot(front_am, front_nm, 'k-o', ms=7, lw=1.2, label='Pareto front')
+ax.set_xscale('log'); ax.set_xlabel('total atom-measurements')
+ax.set_ylabel('test NMSE'); ax.set_title('Cost vs quality')
+ax.grid(True, which='both', alpha=0.3); ax.legend(loc='upper right', fontsize=8)
+plt.tight_layout(); save_fig('07_measurement_pareto'); plt.show()""")
+
+# ------------------ 9. AR baseline & input-as-feature -------------------
+md(r"""## 9. The AR baseline — is the reservoir actually helping?
+
+A sanity check that's easy to skip: **how much of the predictive signal
+is already in the past inputs alone, with no reservoir at all?** If a
+plain linear ridge model on a window of $k\times M$ past micro-inputs
+already gets a low NMSE, then our reservoir's "improvement" is mostly
+an artifact of having denied the readout direct access to the inputs.
+
+Three feature variants:
+
+* **v0** — reservoir features only (the protocol used everywhere else
+  in this notebook).
+* **v3** — reservoir features **plus** the $k\times M$ raw past
+  micro-inputs concatenated as extra columns.
+* **v4** — **only** the input-window features (no reservoir at all): a
+  plain linear AR$(k\times M)$ on the raw past inputs.
+
+The same $(k, \lambda)$ grid is swept for each variant. We run the
+comparison at the global-best $(M^*, \gamma^*)$ from Section 5; the
+finding is robust across a wider $(M, \gamma)$ scan (saved as a project
+memory).""")
+
+code("""def u_window_micro(seg, k, n_meas, M):
+    \"\"\"For each row j (= k-1..n_meas-2 in PHI index), the k*M micro-inputs that
+    drove the K macro-blocks before the predicted step.\"\"\"
+    return np.stack([seg[(j - k + 1) * M: (j + 1) * M]
+                     for j in range(k - 1, n_meas - 1)])
+
+def best_for(build_X, M, n_meas):
+    best = np.inf; bk = (None, None)
+    for k in k_grid:
+        try: X = build_X(k, n_meas)
+        except (ValueError, IndexError): continue
+        if len(X) < 50: continue
+        y = macro_targets(seg, k, n_meas, M)
+        if len(X) != len(y): continue
+        ntr = int(TRAIN_FRAC * len(X))
+        for lam in lam_grid:
+            w = ridge_fit(X[:ntr], y[:ntr], lam=lam)
+            te = nmse(y[ntr:], predict(X[ntr:], w))
+            if te < best: best, bk = te, (k, lam)
+    return best, bk
+
+# PHI / res already correspond to the global best (rebuilt in Section 5).
+variants = {
+    'v0  reservoir only           ':
+        lambda k, n: windowed(PHI[:-1], k),
+    'v3  reservoir + input window ':
+        lambda k, n: np.concatenate([windowed(PHI[:-1], k),
+                                     u_window_micro(seg, k, n, M_BEST)], axis=1),
+    'v4  input window only (AR)   ':
+        lambda k, n: u_window_micro(seg, k, n, M_BEST),
+}
+
+print(f'At the global-best config (M={M_BEST}, gamma={DAMP_BEST:.2f}, N_s={N_S}):\\n')
+print(f'   {"variant":32s}  {"NMSE":>7s}  {"k*":>3s}  {"lambda*":>9s}  feat_dim')
+ar_results = {}
+for name, fn in variants.items():
+    te, (k_s, lam_s) = best_for(fn, M_BEST, n_meas)
+    if k_s is None:
+        print(f'   {name:32s}  no valid k'); continue
+    fd = fn(k_s, n_meas).shape[1]
+    ar_results[name.strip().split()[0]] = (te, k_s, lam_s)
+    print(f'   {name:32s}  {te:>7.4f}  {k_s:>3d}  {lam_s:>9.1e}  {fd:>7d}')
+
+ar_v0 = ar_results['v0'][0]
+ar_v3 = ar_results['v3'][0]
+ar_v4 = ar_results['v4'][0]
+print(f'\\nReservoir-only ceiling (v0):             {ar_v0:.4f}')
+print(f'Plain AR baseline (v4):                  {ar_v4:.4f}')
+print(f'Reservoir + AR features (v3):            {ar_v3:.4f}')
+print(f'Reservoir gain over AR  (v4 - v3):       {ar_v4 - ar_v3:+.4f}')
+print(f'Cost of denying AR access (v0 - v4):     {ar_v0 - ar_v4:+.4f}')""")
+
+code("""# Bar chart visualising the three baselines.
+labels = ['v0\\nreservoir only', 'v4\\nAR baseline\\n(input window only)',
+          'v3\\nreservoir + input window']
+values = [ar_v0, ar_v4, ar_v3]
+colors = ['C0', 'C2', 'C3']
+fig, ax = plt.subplots(figsize=(6.5, 3.4))
+bars = ax.bar(labels, values, color=colors, alpha=0.85)
+for bar, v in zip(bars, values):
+    ax.text(bar.get_x() + bar.get_width() / 2, v + 0.01, f'{v:.3f}',
+            ha='center', va='bottom', fontsize=10)
+ax.set_ylabel('test NMSE'); ax.set_ylim(0, max(values) * 1.15)
+ax.set_title(f'AR baseline vs reservoir, M={M_BEST}, gamma={DAMP_BEST:.2f}, N_s={N_S}')
+ax.grid(axis='y', alpha=0.3)
+plt.tight_layout(); save_fig('08_ar_baseline_bar'); plt.show()""")
+
+md(r"""**The honest takeaway.** On Santa Fe at $2\times 2$, a plain linear
+AR$(\sim 30$–$48)$ on past inputs already reaches test NMSE
+$\sim 0.06$–$0.07$. The reservoir-only protocol (v0) underperforms this
+ceiling because the readout cannot see the raw inputs; once we let the
+readout combine the reservoir features with the input window (v3), the
+result improves over v4 only by a small amount ($\sim 0.005$
+NMSE in the best case, with sign occasionally flipping in noisier
+regions). A wider $(M, \gamma)$ scan (saved as project memory
+`santa-fe-ar-ceiling.md`) confirms: there is no operating point where
+the reservoir's marginal contribution exceeds $\sim 0.013$ NMSE.
+
+This is a property of the *task*, not a failure of the protocol —
+Santa Fe is largely autoregressive at this scale, and a small quantum
+reservoir cannot beat what 30–48 past samples already linearly explain.
+For tasks like NARMA where past inputs alone don't suffice, the
+reservoir's role is structurally different (see `narma_monzani.ipynb`).""")
+
+# ----------------------------- 10. Autonomous prediction (was 8) -----------
+md(r"""## 10. Autonomous (closed-loop) prediction
 
 We keep $N_s$ trajectories alive across the train/test boundary. During
 the **training pass** they're driven by the true series and the
@@ -561,7 +722,7 @@ ax.set_title(f'Autonomous prediction (k={K_BEST}, M={M_BEST}, '
 ax.legend(); plt.tight_layout(); save_fig('06_autonomous_prediction'); plt.show()""")
 
 # ----------------------------- 9. Playground -------------------------------
-md(r"""## 9. Playground
+md(r"""## 11. Playground
 
 The Section 5 sweep located the global best $(K^*, \gamma^*, k^*,
 \lambda^*)$. Tweak the knobs below to compare arbitrary points against
@@ -605,7 +766,7 @@ print('knobs:', knobs)
 print(f'k = {K_BEST},  test NMSE = {nm_play:.4f}')""")
 
 # ----------------------------- 10. References ------------------------------
-md(r"""## 10. References
+md(r"""## 12. References
 
 * M. Monzani *et al.*, *Enforcing fading memory in quantum echo-state
   networks via projective measurements*, `cite/Enforcing_FM_qESN.pdf`.
