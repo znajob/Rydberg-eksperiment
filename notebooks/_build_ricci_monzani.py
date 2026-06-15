@@ -106,7 +106,10 @@ Sections below reproduce, in order:
   $N=6$ qubits. Its second eigenvalue $|\lambda_2|$ predicts the
   mixing time, and empirically MC$_\tau$ tracks $|\lambda_2|^{2\tau}$.
   Geometry independence (4 to 8 sites) confirms the horizon is a
-  *protocol* property, not a *size* property.""")
+  *protocol* property, not a *size* property. **Section 7.8** runs
+  the paper-exact configuration (7 qubits, $N_s = 50{,}000$ shots,
+  all triple correlators) and confirms the MC gap is not a
+  shots/size/readout artifact.""")
 
 # =====================================================================
 # 1. Setup, vectorised reservoir, task helpers
@@ -1165,14 +1168,195 @@ $\sim 10$.""")
 
 
 # =====================================================================
+# 7.8. Paper-exact reproduction at 50,000 shots
+# =====================================================================
+md(r"""### 7.8. Paper-exact reproduction at 50,000 shots
+
+The comparisons above used $N_s = 4000$ shots for speed. The paper
+runs $N_s = 50{,}000$ shots, $T = 200$, washout $= 20$, a 70/30
+train/test split, and reads out **all** $Z$, $Z_iZ_j$, $Z_iZ_jZ_k$
+correlators on a **7-qubit** register. This subsection runs *exactly*
+that configuration -- the paper's interleaved Eq. 9 encoding
+$U(x) = \prod_i \mathrm{CX}^{i,i+1}\cdot R_X^i(x)$, positive input
+$u \in [0, 1]$, all 64 triple-order features -- and tries three
+candidate MC definitions:
+
+* **sq** -- squared Pearson $\mathrm{Corr}(y,\hat y)^2$ (Jaeger /
+  their Eq. 8 as written);
+* **un** -- *unsquared* Pearson $\mathrm{Corr}(y,\hat y)$ (their Eq. 7
+  is dimensionally a non-squared covariance ratio -- a possible
+  reading of their definition);
+* **R2** -- coefficient of determination $1 - \mathrm{MSE}/\mathrm{Var}$.
+
+Shot count is swept $4000 \to 50{,}000$ so the shot-noise contribution
+to the tail is isolated. (This cell is the slowest in the notebook --
+about 8-10 minutes at $N_s = 50{,}000$.)""")
+
+code("""class PaperExact:
+    \"\"\"Ricci/Monzani Eq. 9 reservoir, EXACT: interleaved CX.R_X blocks,
+    7 qubits, streamed feature accumulation (never stores (T, N_s, N) bits
+    so 50k shots fit in memory). Pure-state trajectory + classical damping.\"\"\"
+    def __init__(self, N=7, damp_prob=0.0):
+        self.N, self.dim = N, 2 ** N
+        self.damp_prob = damp_prob
+        self._shifts = np.arange(N - 1, -1, -1)
+        self._bits_lookup = np.stack(
+            [((np.arange(self.dim) >> s) & 1).astype(np.int8) for s in self._shifts], axis=1)
+        self._cnots = []
+        for i in range(N - 1):
+            M = np.zeros((self.dim, self.dim), dtype=complex)
+            for b in range(self.dim):
+                bits = list(self._bits_lookup[b])
+                if bits[i] == 1: bits[i + 1] = 1 - bits[i + 1]
+                b_new = sum(bits[k] * (1 << (N - 1 - k)) for k in range(N))
+                M[b_new, b] = 1.0
+            self._cnots.append(M)
+    def _rx_op(self, theta, qubit):
+        c, s = np.cos(theta / 2), np.sin(theta / 2)
+        Rx = np.array([[c, -1j * s], [-1j * s, c]], dtype=complex)
+        op = np.array([[1.0 + 0j]])
+        for j in range(self.N):
+            op = np.kron(op, Rx if j == qubit else np.eye(2))
+        return op
+    def _U(self, u):
+        U = np.eye(self.dim, dtype=complex)
+        for i in range(self.N - 1):
+            U = self._cnots[i] @ self._rx_op(u, i) @ U
+        U = self._rx_op(u, self.N - 1) @ U      # final R_X on last qubit
+        return U
+    def run_features(self, inputs, n_shots, seed=0, order=3):
+        rng = np.random.default_rng(seed)
+        T = len(inputs)
+        U_seq = [self._U(u) for u in tqdm(inputs, desc='gate cache', leave=False)]
+        psi = np.zeros((n_shots, self.dim), dtype=complex); psi[:, 0] = 1.0
+        singles = list(range(self.N))
+        pairs = list(combinations(range(self.N), 2)) if order >= 2 else []
+        triples = list(combinations(range(self.N), 3)) if order >= 3 else []
+        Phi = np.zeros((T, 1 + len(singles) + len(pairs) + len(triples)))
+        for k in tqdm(range(T), desc='trajectory', leave=False):
+            psi = psi @ U_seq[k].T
+            prob = np.abs(psi) ** 2; prob /= prob.sum(axis=1, keepdims=True)
+            cdf = np.cumsum(prob, axis=1); r = rng.random((n_shots, 1))
+            idx = (cdf < r).sum(axis=1); bits = self._bits_lookup[idx]
+            if self.damp_prob > 0:
+                flip = (bits == 1) & (rng.random(bits.shape) < self.damp_prob)
+                bits = np.where(flip, 0, bits).astype(np.int8)
+            z = 2.0 * bits.astype(np.float32) - 1.0
+            Phi[k, 0] = 1.0; col = 1
+            for i in singles: Phi[k, col] = z[:, i].mean(); col += 1
+            for i, j in pairs: Phi[k, col] = (z[:, i] * z[:, j]).mean(); col += 1
+            for i, j, l in triples: Phi[k, col] = (z[:, i] * z[:, j] * z[:, l]).mean(); col += 1
+            new_idx = (bits.astype(np.int64) * (1 << self._shifts)).sum(axis=1)
+            psi[:] = 0.0; psi[np.arange(n_shots), new_idx] = 1.0
+        return Phi
+
+
+def mc_three_defs(X, inputs, washout, max_delay, lam=1e-6, train_frac=0.7):
+    \"\"\"Squared Pearson, unsquared Pearson, and R^2 MC_tau, all at once.\"\"\"
+    inputs = np.asarray(inputs, dtype=float)
+    idx = np.arange(len(X)) + washout
+    sq = np.zeros(max_delay + 1); un = np.zeros(max_delay + 1); r2 = np.zeros(max_delay + 1)
+    for tau in range(max_delay + 1):
+        valid = idx - tau >= 0
+        Xv, yv = X[valid], inputs[idx[valid] - tau]
+        ntr = int(len(Xv) * train_frac)
+        w = ridge_fit(Xv[:ntr], yv[:ntr], lam)
+        pred, ytrue = predict(Xv[ntr:], w), yv[ntr:]
+        if np.std(pred) == 0 or np.std(ytrue) == 0:
+            continue
+        r = float(np.corrcoef(pred, ytrue)[0, 1])
+        sq[tau] = r * r; un[tau] = max(0.0, r)
+        r2[tau] = 1.0 - np.mean((pred - ytrue) ** 2) / np.var(ytrue)
+    return sq, un, r2
+
+
+T_PE = 200
+WASHOUT_PE = 20
+u_pe = np.random.default_rng(42).uniform(0.0, 1.0, size=T_PE)
+
+pe_results = {}      # (gamma, n_shots) -> (sq, un, r2)
+for gamma_pe in [0.15, 0.30]:
+    for n_shots_pe in [4000, 50000]:
+        t0 = time.time()
+        res_pe = PaperExact(N=7, damp_prob=gamma_pe)
+        Phi_pe = res_pe.run_features(u_pe, n_shots=n_shots_pe, seed=0, order=3)
+        sq, un, r2 = mc_three_defs(Phi_pe[WASHOUT_PE:], u_pe,
+                                   washout=WASHOUT_PE, max_delay=TAU_MAX)
+        pe_results[(gamma_pe, n_shots_pe)] = (sq, un, r2)
+        print(f'gamma={gamma_pe:.2f}, N_s={n_shots_pe:>5d}: '
+              f'sqMC={sq.mean():.4f}  unMC={un.mean():.4f}  R2MC={r2.mean():.4f}  '
+              f'(MC0={sq[0]:.3f}, MC1={sq[1]:.3f}, MC5={sq[5]:.3f})  [{time.time()-t0:.0f}s]')""")
+
+code(r"""fig, axes = plt.subplots(1, 2, figsize=(12, 4.2))
+T_grid = np.arange(TAU_MAX + 1)
+
+# Left: shot-count effect on MC_tau (squared Pearson) at gamma=0.30
+ax = axes[0]
+for n_shots_pe, color in [(4000, 'C0'), (50000, 'C3')]:
+    sq, _, _ = pe_results[(0.30, n_shots_pe)]
+    ax.plot(T_grid, sq, 'o-', color=color, lw=1.5, ms=5,
+            label=fr'$N_s={n_shots_pe}$  ($\overline{{\mathrm{{MC}}}}={sq.mean():.3f}$)')
+ax.set_xlabel(r'delay $\tau$'); ax.set_ylabel(r'MC$_\tau$ (squared Pearson)')
+ax.set_title(r'Shot-count effect ($N=7$, $\gamma=0.30$, paper-exact)')
+ax.legend(); ax.grid(alpha=0.3)
+
+# Right: three MC definitions at gamma=0.30, 50k shots, vs paper's claim
+ax = axes[1]
+sq, un, r2 = pe_results[(0.30, 50000)]
+ax.plot(T_grid, sq, 'o-', color='C0', lw=1.5, ms=4, label=fr'squared Pearson ($\overline{{\cdot}}={sq.mean():.3f}$)')
+ax.plot(T_grid, un, 's-', color='C2', lw=1.5, ms=4, label=fr'unsquared Pearson ($\overline{{\cdot}}={un.mean():.3f}$)')
+ax.axhline(0.9, ls=':', color='red', alpha=0.7, label='paper reported $\\overline{\\mathrm{MC}}\\approx 0.9$')
+ax.set_xlabel(r'delay $\tau$'); ax.set_ylabel(r'MC$_\tau$')
+ax.set_title(r'MC definitions vs paper (N=7, 50k shots)')
+ax.set_ylim(-0.05, 1.05)
+ax.legend(fontsize=8); ax.grid(alpha=0.3)
+
+plt.tight_layout()
+save_fig('10_paper_exact_50k')
+plt.show()""")
+
+md(r"""**Result of the paper-exact run.** With the paper's full
+configuration -- 7 qubits, interleaved Eq. 9 encoding, $u\in[0,1]$,
+$T=200$, washout $20$, 70/30 split, all 64 $Z$/$ZZ$/$ZZZ$ correlators,
+and $N_s = 50{,}000$ shots -- the squared-Pearson memory capacity is
+$\overline{\mathrm{MC}} \approx 0.11$, with $\mathrm{MC}_0 \approx 0.93$
+and a horizon of $\sim 2$ steps.
+
+* **Shots help, but only the immediate term.** Going $4000 \to 50{,}000$
+  shots lifts $\overline{\mathrm{MC}}$ from $\sim 0.09$ to $\sim 0.11$,
+  almost entirely by de-noising $\mathrm{MC}_0$ (the small drive
+  amplitude in $u\in[0,1]$ makes the per-step $\langle Z\rangle$
+  separation shot-noise-limited). The tail $\mathrm{MC}_{\tau\ge 5}$
+  stays at the noise floor regardless of shot count.
+* **The unsquared definition gives $\sim 0.19$** -- closer to $0.9$
+  but still $\sim 5\times$ short.
+* **The horizon is the wall.** A 7-qubit / 128-state chain that
+  re-collapses every step simply cannot hold $\gtrsim 20$ independent
+  past inputs; no shot budget or readout order changes that.
+
+This is the most faithful reproduction of the paper's numerical setup
+we can run within the trajectory + Kraus-jump paradigm, and it does
+**not** reproduce $\overline{\mathrm{MC}} \approx 0.9$. The most likely
+remaining explanation is that the paper's high MC$_\tau$ values come
+from a simulation that does **not** project the register to a
+basis state at every step (e.g. retaining the full density matrix, or
+measuring only a subset of qubits) -- a genuinely different reservoir
+from the one described by the "measure every step, evolve from the
+collapsed state" text. The Rydberg-vs-gate comparison in 7.3-7.7 is
+unaffected: both encodings live in the same short-horizon regime, and
+the transition-matrix spectral gap predicts their $\sim 2\times$
+difference correctly.""")
+
+
+# =====================================================================
 # 8. Summary
 # =====================================================================
 # (renumbered from 6 -> 8 after inserting Section 7 above)
 md(r"""## 8. Summary
 
-| Experiment | Paper (7-qubit register) | Trajectory simulation (this notebook, 6 qubits) |
+| Experiment | Paper (7-qubit register) | Trajectory simulation (this notebook, 6-7 qubits) |
 |---|---|---|
-| Memory capacity vs damping (Fig 4a) | $\vartheta^* \approx 0.8$, $\overline{\mathrm{MC}} \approx 0.9$ | $\gamma^* \approx 0.15$, $\overline{\mathrm{MC}} \approx 0.09$ for Rydberg, $\approx 0.08$ for gate-based (Section 7) |
+| Memory capacity vs damping (Fig 4a) | $\vartheta^* \approx 0.8$, $\overline{\mathrm{MC}} \approx 0.9$ | $\gamma^* \approx 0.15$, $\overline{\mathrm{MC}} \approx 0.09$ Rydberg / $0.08$ gate (6q, 10k shots); paper-exact 7q + 50k shots gives only $0.11$ (Section 7.8) |
 | NARMA-$p$ sweep at $\gamma^*$ (Fig 4b) | NMSE $\sim 0.05$-$0.5$ for $p \in [2, 15]$ | NMSE $\sim 0.3$-$0.4$ for $p = 2, 3$; signal lost for $p \ge 6$ |
 | Mackey-Glass $\tau=17$ (Fig 4c) | NMSE $= 0.378$ | NMSE $\approx 0.05$ -- **better than paper**, because the task needs $\sim 1$ step of memory |
 | Observable-order ablation (Fig 3) | pair helps for CNOT; triple helps only for Toffoli | pair helps (+58%); triple no further gain $\Rightarrow$ "CNOT-like" regime |
@@ -1191,9 +1375,18 @@ $\sim 2$ steps) while the gate-based encoding $U(x) = \prod \mathrm{CX}
 steps). The gate encoding extends MC$_1$ from $\sim 0.2$ to $\sim 0.6$
 empirically, matching the spectral prediction in direction and
 magnitude. But neither protocol reaches the paper's $\overline{\mathrm{MC}}
-\approx 0.9$; both saturate near $0.08$. The 10x discrepancy with the
-paper is unresolved -- a different MC definition or a density-matrix-
-level simulation are plausible candidates.
+\approx 0.9$; both saturate near $0.08$. Section 7.8 runs the
+**paper-exact** configuration (7 qubits, interleaved Eq. 9 encoding,
+$u\in[0,1]$, $T=200$, washout $20$, 70/30 split, all 64 correlators,
+$N_s = 50{,}000$) and still gets only $\overline{\mathrm{MC}} \approx
+0.11$ (squared Pearson) or $0.19$ (unsquared). Increasing shots
+$4000\to 50{,}000$ de-noises $\mathrm{MC}_0$ but leaves the
+$\tau\ge 5$ tail at the floor. The $\sim 8\times$ discrepancy with the
+paper is therefore **not** a shots / readout-order / qubit-count
+artifact; the most likely cause is that the paper's high-MC results
+come from a simulation that does not collapse the register to a basis
+state every step (full density matrix, or partial measurement) --
+a different reservoir from the "measure every step" text.
 
 **What actually transfers well.** On tasks dominated by short-memory
 nonlinear feature extraction (Mackey-Glass next-step prediction,
