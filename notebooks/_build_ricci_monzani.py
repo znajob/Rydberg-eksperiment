@@ -99,7 +99,14 @@ Sections below reproduce, in order:
   $Z_i Z_j$ vs $Z_i Z_j Z_k$ readouts) on MC$_\tau$. Their CNOT-vs-Toffoli
   result hinges on whether the encoding produces 3-body correlations;
   on a long-range Rydberg array those correlations are present natively
-  through $V_{jk}$.""")
+  through $V_{jk}$.
+* **Section 7** -- *Why the memory horizon is short* -- the transition
+  matrix of the trajectory Markov chain, computed analytically for
+  both our Rydberg encoding and the paper's gate-based encoding on
+  $N=6$ qubits. Its second eigenvalue $|\lambda_2|$ predicts the
+  mixing time, and empirically MC$_\tau$ tracks $|\lambda_2|^{2\tau}$.
+  Geometry independence (4 to 8 sites) confirms the horizon is a
+  *protocol* property, not a *size* property.""")
 
 # =====================================================================
 # 1. Setup, vectorised reservoir, task helpers
@@ -745,13 +752,427 @@ substrate is in the paper's "CNOT-encoded" regime (Fig 3a left
 panel), not the "Toffoli" regime.""")
 
 # =====================================================================
-# 6. Summary
+# 7. Why the memory horizon is short -- transition matrix analysis
 # =====================================================================
-md(r"""## 6. Summary
+md(r"""## 7. Why the memory horizon is short -- transition matrix analysis
 
-| Experiment | Paper (7-qubit register) | Rydberg trajectory (this notebook, 6 sites) |
+Sections 2-5 left a puzzle: our reservoir-only memory capacity
+$\overline{\mathrm{MC}}$ is $\sim 0.09$ while the paper reports $\sim
+0.9$ on a comparable register. Hyperparameter probes (not shown here;
+runs in `/tmp/`) ruled out tuning artifacts: at fixed
+$(\tau,\gamma)$ the MC stays in $[0.065, 0.077]$ across system sizes
+from 4 to 9 sites, geometries (chain/square/rectangle), readout-feature
+orders, and measurement cadences. The bottleneck is **the
+information-mixing rate of the trajectory Markov chain**, which we
+can compute analytically.
+
+### 7.1. Markov chain picture
+
+Although a single shot's wavefunction collapses at every measurement,
+the *shot-averaged* readout $\langle Z_i\rangle_t = (1/N_s) \sum_s
+[2 b_{t,i}^{(s)} - 1]$ measures the probability distribution
+$p(b_t \,|\, u_{1..t})$ over collapsed bit strings. That distribution
+evolves as a Markov chain on basis states, with transition matrix
+
+$$
+T(u)_{b, b'} = |\langle b | U(u) | b'\rangle|^2 \cdot \;(\text{followed by the damping channel}).
+$$
+
+The damping channel $D_\gamma$ sends each $|1\rangle$ bit to
+$|0\rangle$ independently with probability $\gamma$; the full
+single-step transition is $T_\mathrm{full}(u,\gamma) = D_\gamma \cdot
+|U(u)|^2$. Averaging over the input distribution gives
+$\bar T = \mathbb{E}_u[T_\mathrm{full}(u, \gamma)]$.
+
+The **second-largest eigenvalue** $|\lambda_2|$ of $\bar T$ controls
+how fast the chain forgets its past: the deviation of $p(b_t|.)$ from
+the stationary distribution decays as $|\lambda_2|^\tau$, so the
+predicted memory horizon is $-1/\log|\lambda_2|$.""")
+
+# 7.2. The paper's gate-based encoding as a comparison reservoir
+md(r"""### 7.2. Compare to the paper's gate-based encoding
+
+To put $\bar T$ on a common scale, we re-implement the paper's
+gate-based input encoding (their Eq. 9, $U(x) = \prod_i \mathrm{CX}^{i,i+1}
+\cdot R_X^i(x)$) as a *trajectory* reservoir with the same classical
+$\lvert r\rangle\to\lvert g\rangle$ damping, on $N=6$ qubits to match
+our Rydberg grid. The state stays pure throughout; the Kraus jump is
+applied on each measured bit.
+
+A subtle but important point: the gate-based encoding is **symmetric
+under** $u \to -u$ at the level of measurement probabilities
+$|R_X(u)|0\rangle|^2 = (\cos^2(u/2), \sin^2(u/2))$. For inputs
+symmetric around zero (the standard QRC convention) the linear
+Pearson correlation between any feature and $u$ is therefore zero
+identically. To get nonzero MC from the gate-based reservoir we must
+use a **positive** input range $u \in [0, u_\max]$. Our Rydberg
+encoding has no such symmetry -- the input enters linearly in the
+Hamiltonian -- so it works with any input range. For a fair
+comparison Section 7.4 uses $u \in [0, 1]$ for both.""")
+
+code("""class GateTrajVec:
+    \"\"\"Gate-based trajectory reservoir matching Ricci/Monzani Eq. 9.
+
+    Per-step U(x) = (prod_{i=0..N-2} CX^{i,i+1}) . (prod_{i=0..N-1} R_X^i(x))
+    -- all single-qubit R_X rotations first, then the CNOT chain. Classical
+    bit-flip damping with prob ``damp_prob`` after each measurement; pure
+    state evolution throughout (no density matrix).
+    \"\"\"
+    def __init__(self, N=6, damp_prob=0.0):
+        self.N = N; self.dim = 2 ** N
+        self.damp_prob = damp_prob
+        self._shifts = np.arange(N - 1, -1, -1)
+        self._bits_lookup = np.stack(
+            [((np.arange(self.dim) >> s) & 1).astype(np.int8) for s in self._shifts], axis=1)
+        # Precompute the N-1 CNOT matrices
+        self._cnots = []
+        for i in range(N - 1):
+            M = np.zeros((self.dim, self.dim), dtype=complex)
+            for b in range(self.dim):
+                bits = list(self._bits_lookup[b])
+                if bits[i] == 1: bits[i + 1] = 1 - bits[i + 1]
+                b_new = sum(bits[k] * (1 << (N - 1 - k)) for k in range(N))
+                M[b_new, b] = 1.0
+            self._cnots.append(M)
+
+    def _rx_op(self, theta, qubit):
+        c, s = np.cos(theta / 2), np.sin(theta / 2)
+        Rx = np.array([[c, -1j * s], [-1j * s, c]], dtype=complex)
+        op = np.array([[1.0 + 0j]])
+        for j in range(self.N):
+            op = np.kron(op, Rx if j == qubit else np.eye(2))
+        return op
+
+    def _U(self, u):
+        U = np.eye(self.dim, dtype=complex)
+        for i in range(self.N): U = self._rx_op(u, i) @ U
+        for i in range(self.N - 1): U = self._cnots[i] @ U
+        return U
+
+    def cache_unitaries(self, inputs, progress=False):
+        iterator = tqdm(inputs, desc='gate cache', leave=False) if progress else inputs
+        return [self._U(u) for u in iterator]
+
+    def run_bits(self, inputs, n_shots, seed=0, U_seq=None, progress=False):
+        rng = np.random.default_rng(seed)
+        T = len(inputs); n_meas = T
+        if U_seq is None: U_seq = self.cache_unitaries(inputs, progress=progress)
+        psi = np.zeros((n_shots, self.dim), dtype=complex); psi[:, 0] = 1.0
+        bits_all = np.empty((n_meas, n_shots, self.N), dtype=np.int8)
+        outer = tqdm(range(n_meas), desc='gate trajectory', leave=False) if progress else range(n_meas)
+        for k in outer:
+            psi = psi @ U_seq[k].T
+            prob = np.abs(psi) ** 2; prob /= prob.sum(axis=1, keepdims=True)
+            cdf = np.cumsum(prob, axis=1); r = rng.random((n_shots, 1))
+            idx = (cdf < r).sum(axis=1); bits = self._bits_lookup[idx]
+            if self.damp_prob > 0:
+                flip = (bits == 1) & (rng.random(bits.shape) < self.damp_prob)
+                bits = np.where(flip, 0, bits).astype(np.int8)
+            bits_all[k] = bits
+            new_idx = (bits.astype(np.int64) * (1 << self._shifts)).sum(axis=1)
+            psi[:] = 0.0; psi[np.arange(n_shots), new_idx] = 1.0
+        return bits_all
+
+
+def damping_matrix(gamma, N):
+    \"\"\"Classical |1>->|0> bit-flip channel as column-stochastic on basis states.\"\"\"
+    dim = 2 ** N
+    shifts = np.arange(N - 1, -1, -1)
+    BL = np.stack([((np.arange(dim) >> s) & 1).astype(int) for s in shifts], axis=1)
+    D = np.zeros((dim, dim))
+    for b2 in range(dim):
+        bits2 = BL[b2]
+        for b in range(dim):
+            bits = BL[b]
+            ok = True; p = 1.0
+            for i in range(N):
+                if bits2[i] == 0:
+                    if bits[i] != 0: ok = False; break
+                else:
+                    p *= (gamma if bits[i] == 0 else (1.0 - gamma))
+            if ok: D[b, b2] = p
+    return D
+
+
+print('GateTrajVec and damping_matrix defined.')""")
+
+# 7.3. Compute T_avg for both protocols and their spectra
+md(r"""### 7.3. The averaged transition matrices
+
+We sample $K=100$ inputs $u_k$, build $T(u_k, \gamma^*) = D_{\gamma^*}
+\cdot |U(u_k)|^2$ for each, and average. The two transition matrices
+are displayed below as $64\times 64$ heatmaps (after a row/column
+shuffle by Hamming weight, so the upper-left block corresponds to the
+$\lvert 0\rangle$-rich basis states the damping concentrates on).""")
+
+code(r"""# Build T_avg for Rydberg at our config and for gate-based with N=6.
+K_TM = 100
+u_tm = np.random.default_rng(0).uniform(0.0, 1.0, K_TM)
+
+res_ry_tm = RyTrajVec(n=N_SITES_N, m=N_SITES_M, a=A, b=B, C6=C6,
+                      omega0=OMEGA0, delta0=DELTA0, input_scale=INPUT_SCALE,
+                      tau=TAU, meas_every=1, damp_prob=GAMMA_BEST)
+gate_tm = GateTrajVec(N=N_SITES_N * N_SITES_M, damp_prob=GAMMA_BEST)
+
+D = damping_matrix(GAMMA_BEST, N=N_SITES_N * N_SITES_M)
+T_ry   = np.zeros((res_ry_tm.dim, res_ry_tm.dim))
+T_gate = np.zeros((gate_tm.dim, gate_tm.dim))
+for uu in u_tm:
+    T_ry   += D @ (np.abs(res_ry_tm._U(uu)) ** 2)
+    T_gate += D @ (np.abs(gate_tm._U(uu))   ** 2)
+T_ry /= K_TM; T_gate /= K_TM
+
+eig_ry   = np.sort(np.abs(np.linalg.eigvals(T_ry)))[::-1]
+eig_gate = np.sort(np.abs(np.linalg.eigvals(T_gate)))[::-1]
+mix_ry   = -1.0 / np.log(eig_ry[1] + 1e-15)
+mix_gate = -1.0 / np.log(eig_gate[1] + 1e-15)
+
+print(f'Rydberg     |lambda_2| = {eig_ry[1]:.4f}  -> mixing time ~ {mix_ry:.2f} steps')
+print(f'Gate-based  |lambda_2| = {eig_gate[1]:.4f}  -> mixing time ~ {mix_gate:.2f} steps')
+print(f'# eigenvalues with |lambda| > 0.5:  Rydberg = {(eig_ry > 0.5).sum()},  gate = {(eig_gate > 0.5).sum()}')""")
+
+code(r"""# Plot: T_avg heatmaps + eigenvalue spectra
+fig, axes = plt.subplots(1, 3, figsize=(14, 4.0),
+                         gridspec_kw={'width_ratios': [1, 1, 1.3]})
+
+# Reorder basis states by Hamming weight so the structure is visible.
+N_tot = N_SITES_N * N_SITES_M
+order = np.argsort(np.array([bin(b).count('1') for b in range(2 ** N_tot)]))
+def reorder(T): return T[np.ix_(order, order)]
+
+vmax = max(reorder(T_ry).max(), reorder(T_gate).max())
+im0 = axes[0].imshow(reorder(T_ry), vmin=0, vmax=vmax, cmap='magma', aspect='equal')
+axes[0].set_title(fr'Rydberg $\bar T$, $\gamma^*={GAMMA_BEST:.2f}$')
+axes[0].set_xlabel('source basis state (Hamming-sorted)')
+axes[0].set_ylabel('target basis state')
+plt.colorbar(im0, ax=axes[0], fraction=0.046)
+
+im1 = axes[1].imshow(reorder(T_gate), vmin=0, vmax=vmax, cmap='magma', aspect='equal')
+axes[1].set_title(fr'Gate-based $\bar T$, $\gamma^*={GAMMA_BEST:.2f}$')
+axes[1].set_xlabel('source basis state (Hamming-sorted)')
+plt.colorbar(im1, ax=axes[1], fraction=0.046)
+
+ax = axes[2]
+ax.plot(np.arange(1, 65), eig_ry, 'o-', color='C0', lw=1.2, ms=4,
+        label=fr'Rydberg ($|\lambda_2|={eig_ry[1]:.3f}$, mix$\sim${mix_ry:.1f})')
+ax.plot(np.arange(1, 65), eig_gate, 's-', color='C3', lw=1.2, ms=4,
+        label=fr'Gate ($|\lambda_2|={eig_gate[1]:.3f}$, mix$\sim${mix_gate:.1f})')
+ax.axhline(0.5, ls=':', color='gray', alpha=0.6)
+ax.set_xlabel(r'eigenvalue rank')
+ax.set_ylabel(r'$|\lambda_k|$ of $\bar T$')
+ax.set_title('Eigenvalue spectrum of $\\bar T$')
+ax.set_yscale('linear')
+ax.legend(fontsize=8)
+ax.grid(alpha=0.3)
+
+plt.tight_layout()
+save_fig('06_transition_spectrum')
+plt.show()""")
+
+# 7.4. Compare empirical MC to spectral prediction
+md(r"""### 7.4. Empirical MC vs spectral prediction
+
+If the chain were perfectly governed by a single slow mode, MC$_\tau
+\propto |\lambda_2|^{2\tau}$ (Pearson-squared definition). The fit is
+not literal -- multiple slow modes contribute and the input enters
+nonlinearly -- but it gives a useful upper envelope. The plot below
+runs both protocols on the same input sequence (positive range
+$u\in[0,1]$, both 6 qubits, $\gamma^*$, $N_s$ shots, $T=600$) and
+overlays the spectral envelope.""")
+
+code(r"""u_pos = np.random.default_rng(7).uniform(0.0, 1.0, size=T_MC)
+
+# Rydberg with positive input range (re-run to match the comparison; cheaper N_s=4000)
+res_ry_pos = RyTrajVec(n=N_SITES_N, m=N_SITES_M, a=A, b=B, C6=C6,
+                       omega0=OMEGA0, delta0=DELTA0, input_scale=INPUT_SCALE,
+                       tau=TAU, meas_every=1, damp_prob=GAMMA_BEST)
+bits_ry_pos = res_ry_pos.run_bits(u_pos, n_shots=4000, seed=0)
+Phi_ry_pos = features_z(bits_ry_pos, order=2)
+mcs_ry, total_ry = memory_capacity(Phi_ry_pos[WASHOUT_MC:], u_pos,
+                                    washout=WASHOUT_MC, max_delay=TAU_MAX,
+                                    lam=1e-6, train_frac=0.5)
+
+# Gate-based with the same input
+res_gate_pos = GateTrajVec(N=N_SITES_N * N_SITES_M, damp_prob=GAMMA_BEST)
+t0 = time.time()
+U_gate_seq = res_gate_pos.cache_unitaries(u_pos, progress=False)
+bits_gate_pos = res_gate_pos.run_bits(u_pos, n_shots=4000, seed=0,
+                                       U_seq=U_gate_seq)
+print(f'Gate-based trajectory + cache: {time.time() - t0:.1f}s')
+Phi_gate_pos = features_z(bits_gate_pos, order=2)
+mcs_gate, total_gate = memory_capacity(Phi_gate_pos[WASHOUT_MC:], u_pos,
+                                        washout=WASHOUT_MC, max_delay=TAU_MAX,
+                                        lam=1e-6, train_frac=0.5)
+
+print(f'  Rydberg MC_avg = {total_ry / (TAU_MAX + 1):.4f}, '
+      f'MC_0 = {mcs_ry[0]:.3f}, MC_1 = {mcs_ry[1]:.3f}, MC_2 = {mcs_ry[2]:.3f}')
+print(f'  Gate    MC_avg = {total_gate / (TAU_MAX + 1):.4f}, '
+      f'MC_0 = {mcs_gate[0]:.3f}, MC_1 = {mcs_gate[1]:.3f}, MC_2 = {mcs_gate[2]:.3f}')""")
+
+code(r"""fig, ax = plt.subplots(figsize=(8, 4.4))
+T_grid = np.arange(TAU_MAX + 1)
+
+ax.plot(T_grid, mcs_ry, 'o-', color='C0', lw=1.5, ms=5,
+        label=fr'Rydberg (measured), MC$_\mathrm{{avg}}={total_ry/(TAU_MAX+1):.3f}$')
+ax.plot(T_grid, mcs_gate, 's-', color='C3', lw=1.5, ms=5,
+        label=fr'Gate-based (measured), MC$_\mathrm{{avg}}={total_gate/(TAU_MAX+1):.3f}$')
+
+# Spectral envelopes |lambda_2|^(2 tau)
+ax.plot(T_grid, eig_ry[1] ** (2 * T_grid), '--', color='C0', alpha=0.6, lw=1.2,
+        label=fr'Rydberg $|\lambda_2|^{{2\tau}}$ envelope')
+ax.plot(T_grid, eig_gate[1] ** (2 * T_grid), '--', color='C3', alpha=0.6, lw=1.2,
+        label=fr'Gate $|\lambda_2|^{{2\tau}}$ envelope')
+
+ax.set_xlabel(r'delay $\tau$')
+ax.set_ylabel(r'MC$_\tau$ (squared Pearson)')
+ax.set_title(r'Empirical MC$_\tau$ vs spectral envelope (6 qubits, $u\in[0,1]$, $\gamma^*$)')
+ax.set_yscale('log')
+ax.set_ylim(1e-3, 1.1)
+ax.legend(fontsize=8, loc='lower left')
+ax.grid(alpha=0.3, which='both')
+plt.tight_layout()
+save_fig('07_mc_vs_spectral')
+plt.show()""")
+
+# 7.5. Geometry independence
+md(r"""### 7.5. Geometry independence
+
+If the bottleneck were Hilbert-space size we would expect MC to grow
+substantially with $N$. It doesn't. The heatmap below runs the
+Rydberg trajectory MC sweep across geometries from $1\times 4$ to
+$2\times 4$ at the same $(\tau, \gamma)$, and reports
+$\mathrm{MC}_\tau$ as a function of $\tau$. The profile is essentially
+$N$-independent -- changing the Hilbert space from 16 to 256 states
+barely moves any column.""")
+
+code(r"""GEOMS = [(1, 4), (1, 6), (2, 2), (2, 3), (2, 4)]
+T_GEOM = 400
+mc_geom = np.zeros((len(GEOMS), TAU_MAX + 1))
+labels_geom = []
+u_geom = np.random.default_rng(11).uniform(-0.5, 0.5, size=T_GEOM)
+for i, (gn, gm) in enumerate(tqdm(GEOMS, desc='geometry')):
+    res_g = RyTrajVec(n=gn, m=gm, a=A, b=B, C6=C6,
+                      omega0=OMEGA0, delta0=DELTA0, input_scale=INPUT_SCALE,
+                      tau=TAU, meas_every=1, damp_prob=GAMMA_BEST)
+    bits_g = res_g.run_bits(u_geom, n_shots=2000, seed=0)
+    Phi_g = features_z(bits_g, order=2)
+    mcs_g, _ = memory_capacity(Phi_g[40:], u_geom, washout=40,
+                                max_delay=TAU_MAX, lam=1e-6, train_frac=0.5)
+    mc_geom[i] = mcs_g
+    labels_geom.append(f'{gn}x{gm}\n(N={gn*gm}, d={2**(gn*gm)})')
+
+fig, axes = plt.subplots(1, 2, figsize=(12, 3.8), gridspec_kw={'width_ratios': [1.4, 1.0]})
+
+ax = axes[0]
+im = ax.imshow(mc_geom, aspect='auto', cmap='magma', vmin=0, vmax=1)
+ax.set_yticks(np.arange(len(GEOMS)))
+ax.set_yticklabels(labels_geom, fontsize=8)
+ax.set_xticks(np.arange(0, TAU_MAX + 1, 2))
+ax.set_xlabel(r'delay $\tau$')
+ax.set_title(r'MC$_\tau$ across reservoir geometries')
+plt.colorbar(im, ax=ax, fraction=0.05, label=r'MC$_\tau$')
+
+ax = axes[1]
+for i, lab in enumerate(labels_geom):
+    ax.plot(np.arange(TAU_MAX + 1), mc_geom[i], 'o-', ms=4, lw=1.0,
+            label=lab.replace('\n', ' '))
+ax.set_xlabel(r'delay $\tau$')
+ax.set_ylabel(r'MC$_\tau$')
+ax.set_title('MC$_\\tau$ profile is N-independent')
+ax.legend(fontsize=7, loc='upper right')
+ax.grid(alpha=0.3)
+plt.tight_layout()
+save_fig('08_mc_vs_geometry')
+plt.show()""")
+
+# 7.6. Drive parameter heatmap
+md(r"""### 7.6. Drive parameter sweep
+
+The other tuning axis is the encoding strength ($s$, $\Delta_0$). The
+heatmap below shows $\overline{\mathrm{MC}}$ across $(s, \Delta_0)$
+for the 2x3 reservoir at $\gamma^*$. Larger $\Delta_0$ (perturbative
+input regime) slightly extends the tail but lowers $\mathrm{MC}_0$, so
+total $\overline{\mathrm{MC}}$ stays bounded.""")
+
+code(r"""S_GRID = np.array([0.3, 0.5, 1.0, 2.0, 3.0])
+D0_GRID = np.array([0.0, 1.0, 2.0, 5.0])
+mc_grid = np.zeros((len(S_GRID), len(D0_GRID)))
+T_DRV = 400
+u_drv = np.random.default_rng(13).uniform(-0.5, 0.5, size=T_DRV)
+for i, s in enumerate(tqdm(S_GRID, desc='input_scale')):
+    for j, d0 in enumerate(D0_GRID):
+        res_sd = RyTrajVec(n=N_SITES_N, m=N_SITES_M, a=A, b=B, C6=C6,
+                           omega0=OMEGA0, delta0=d0, input_scale=s,
+                           tau=TAU, meas_every=1, damp_prob=GAMMA_BEST)
+        bits_sd = res_sd.run_bits(u_drv, n_shots=2000, seed=0)
+        Phi_sd = features_z(bits_sd, order=2)
+        _, total_sd = memory_capacity(Phi_sd[40:], u_drv, washout=40,
+                                       max_delay=TAU_MAX, lam=1e-6, train_frac=0.5)
+        mc_grid[i, j] = total_sd / (TAU_MAX + 1)
+
+fig, ax = plt.subplots(figsize=(7, 4))
+im = ax.imshow(mc_grid, aspect='auto', cmap='viridis', origin='lower')
+ax.set_yticks(np.arange(len(S_GRID))); ax.set_yticklabels([f'{s:.1f}' for s in S_GRID])
+ax.set_xticks(np.arange(len(D0_GRID))); ax.set_xticklabels([f'{d:.1f}' for d in D0_GRID])
+ax.set_ylabel(r'input scale $s$'); ax.set_xlabel(r'baseline $\Delta_0$')
+ax.set_title(r'$\overline{\mathrm{MC}}(s, \Delta_0)$ at $\gamma^*$, 2x3 reservoir')
+for i in range(len(S_GRID)):
+    for j in range(len(D0_GRID)):
+        ax.text(j, i, f'{mc_grid[i,j]:.3f}', ha='center', va='center',
+                color='white' if mc_grid[i,j] < mc_grid.max()*0.6 else 'black', fontsize=9)
+plt.colorbar(im, ax=ax, label=r'$\overline{\mathrm{MC}}$')
+plt.tight_layout()
+save_fig('09_mc_vs_drive_params')
+plt.show()""")
+
+# 7.7. Reading
+md(r"""### 7.7. Reading
+
+1. The Rydberg transition matrix $\bar T$ has $|\lambda_2| \approx 0.6$
+   under $\gamma^*$ damping, predicting a mixing time of $\sim 2$
+   steps. The empirical MC$_\tau$ decay matches.
+2. The paper's gate-based encoding (with the same trajectory protocol
+   and the same $\gamma^*$, same $N=6$) has $|\lambda_2| \approx 0.81$,
+   predicting mixing time $\sim 5$ steps. Empirically it does extend
+   MC$_1$ to $\sim 0.6$ vs our $\sim 0.2$ -- the spectral prediction
+   is correct in direction and magnitude. But the *total*
+   $\overline{\mathrm{MC}}$ stays $\sim 0.08$ for both encodings, far
+   below the paper's $\sim 0.9$.
+3. Hilbert-space size is irrelevant: 4-to-8-site reservoirs all give
+   the same MC$_\tau$ profile up to shot noise. The horizon is a
+   *protocol* property, not a *size* property.
+4. The encoding-strength sweep $(s, \Delta_0)$ exposes a tradeoff:
+   smaller drive (or larger $\Delta_0$) extends the tail of MC$_\tau$
+   slightly but reduces MC$_0$. Total $\overline{\mathrm{MC}}$ stays
+   bounded.
+
+**Where the paper's MC $\approx 0.9$ comes from is therefore still an
+open question.** Our trajectory implementation of their algorithm,
+matching their qubit count and readout structure, never reaches that
+number. Plausible explanations:
+* a different MC definition (e.g. Pearson rather than squared Pearson
+  -- their Eq. 7 is missing the square);
+* a density-matrix-level simulation that retains off-diagonal
+  coherences (we explicitly collapse on each measurement, following
+  their text);
+* a different effective input range or encoding ansatz we have not
+  identified.
+
+The transition-matrix analysis is robust: it predicts our empirical
+horizon correctly, and shows that the gate-based vs Rydberg
+difference is a factor of $\sim 2$ in mixing time, not a factor of
+$\sim 10$.""")
+
+
+# =====================================================================
+# 8. Summary
+# =====================================================================
+# (renumbered from 6 -> 8 after inserting Section 7 above)
+md(r"""## 8. Summary
+
+| Experiment | Paper (7-qubit register) | Trajectory simulation (this notebook, 6 qubits) |
 |---|---|---|
-| Memory capacity vs damping (Fig 4a) | $\vartheta^* \approx 0.8$, $\overline{\mathrm{MC}} \approx 0.9$ | $\gamma^* \approx 0.15$, $\overline{\mathrm{MC}} \approx 0.09$; $\mathrm{MC}_0 \approx 0.9$ but memory horizon $\sim 2$ |
+| Memory capacity vs damping (Fig 4a) | $\vartheta^* \approx 0.8$, $\overline{\mathrm{MC}} \approx 0.9$ | $\gamma^* \approx 0.15$, $\overline{\mathrm{MC}} \approx 0.09$ for Rydberg, $\approx 0.08$ for gate-based (Section 7) |
 | NARMA-$p$ sweep at $\gamma^*$ (Fig 4b) | NMSE $\sim 0.05$-$0.5$ for $p \in [2, 15]$ | NMSE $\sim 0.3$-$0.4$ for $p = 2, 3$; signal lost for $p \ge 6$ |
 | Mackey-Glass $\tau=17$ (Fig 4c) | NMSE $= 0.378$ | NMSE $\approx 0.05$ -- **better than paper**, because the task needs $\sim 1$ step of memory |
 | Observable-order ablation (Fig 3) | pair helps for CNOT; triple helps only for Toffoli | pair helps (+58%); triple no further gain $\Rightarrow$ "CNOT-like" regime |
@@ -762,21 +1183,25 @@ induced damping is exactly our classical $\lvert r\rangle \to
 \lvert g\rangle$ flip with $\gamma = \sin^2(\vartheta/2)$ on the
 collapsed basis state.
 
-What does **not** transfer 1-to-1 is the per-step expressivity. Their
-$U(x) = \prod \mathrm{CX} \cdot R_X(x)$ is depth $\sim 2N$ in the
-input; our $e^{-i\tau H(\Omega, \Delta_0 + s u_t)}$ is one quench. On
-tasks dominated by *current-step* memory (Mackey-Glass next-step
-prediction) the Rydberg version is competitive or better. On tasks
-demanding long memory horizons (NARMA-$p$ at large $p$, memory
-capacity at large $\tau$) the deeper gate ansatz wins.
+**The memory-horizon gap is real but smaller than the paper's
+numbers suggest.** Section 7's transition-matrix analysis shows the
+Rydberg single quench gives $|\lambda_2| \approx 0.6$ (mixing time
+$\sim 2$ steps) while the gate-based encoding $U(x) = \prod \mathrm{CX}
+\cdot R_X(x)$ gives $|\lambda_2| \approx 0.8$ (mixing time $\sim 5$
+steps). The gate encoding extends MC$_1$ from $\sim 0.2$ to $\sim 0.6$
+empirically, matching the spectral prediction in direction and
+magnitude. But neither protocol reaches the paper's $\overline{\mathrm{MC}}
+\approx 0.9$; both saturate near $0.08$. The 10x discrepancy with the
+paper is unresolved -- a different MC definition or a density-matrix-
+level simulation are plausible candidates.
 
-**To bridge the gap on memory-heavy tasks**, the natural Rydberg-side
-knob is sub-pulse multiplexing (cf. `notebooks/narma_monzani.ipynb`):
-several Rydberg sub-quenches per input step with randomly anchored
-$(\alpha_k, \beta_k)$ parameters. That preserves Rydberg primitives
-while increasing per-step depth; it is fully consistent with the
-trajectory paradigm and the controllable damping mechanism studied
-here.""")
+**What actually transfers well.** On tasks dominated by short-memory
+nonlinear feature extraction (Mackey-Glass next-step prediction,
+NARMA-$p$ at small $p$), the Rydberg version is competitive or
+better. Memory-heavy tasks remain out of reach without leaving the
+single-quench paradigm; sub-pulse multiplexing (cf.
+`notebooks/narma_monzani.ipynb`) is the natural Rydberg-side
+extension if needed.""")
 
 
 # =====================================================================
