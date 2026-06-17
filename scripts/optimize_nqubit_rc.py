@@ -34,9 +34,18 @@ Run ``python3 scripts/optimize_nqubit_rc.py`` to reproduce the N=1 (MC->1) and
 N=2 (MC->3) optima and write them to ``scripts/optimal_nqubit_rc_result.json``.
 """
 import json
+import os
 import time
 from itertools import combinations
+from multiprocessing import Pool
 from pathlib import Path
+
+# Pin BLAS to one thread per process: the matrices here are tiny (<=16x16), so
+# BLAS multithreading is pure overhead, and it badly oversubscribes the cores
+# when the multi-start pool runs many workers. Must precede the numpy import.
+for _v in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS',
+           'NUMEXPR_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS'):
+    os.environ.setdefault(_v, '1')
 
 import numpy as np
 from scipy.linalg import expm
@@ -70,6 +79,7 @@ class ExactRC:
         shifts = np.arange(N - 1, -1, -1)
         self.bits = np.stack([((np.arange(self.DIM) >> s) & 1) for s in shifts], axis=1)
         zvals = 1.0 - 2.0 * self.bits          # Z eigenvalue per qubit per basis state
+        self.zvals = zvals
         # observable matrix: rows are bias + all Z-correlators up to max_order
         max_order = N if max_order is None else max_order
         rows = [np.ones(self.DIM)]
@@ -160,6 +170,157 @@ class ExactRC:
     def neg_mc(self, params, x_seq):
         return -self.mc(params, x_seq)[0]
 
+    # ---- propagation given precomputed per-step transition matrices -------
+    def features_from_T(self, T_all, OBS=None):
+        """Propagate the exact outcome distribution given T_all[t] = T(x_t)."""
+        OBS = self.OBS if OBS is None else OBS
+        p = np.full(self.DIM, 1.0 / self.DIM)
+        F = np.empty((T_all.shape[0], OBS.shape[0]))
+        for t in range(T_all.shape[0]):
+            q = T_all[t] @ p
+            F[t] = OBS @ q
+            p = q
+        return F
+
+
+# --------------------------------------------------------------------------
+# Structured brick-wall ansatz (low-dim; tractable for N >= 3)
+# --------------------------------------------------------------------------
+def _ry(t):
+    c, s = np.cos(t / 2), np.sin(t / 2)
+    return np.array([[c, -s], [s, c]], dtype=complex)
+
+
+def _rz(t):
+    return np.array([[np.exp(-0.5j * t), 0], [0, np.exp(0.5j * t)]], dtype=complex)
+
+
+def _su2(a, b, c):
+    return _rz(a) @ _ry(b) @ _rz(c)
+
+
+def _bkron(A, B):
+    """Batched Kronecker product of (T,a,a) and (T,b,b) -> (T,ab,ab)."""
+    T, a = A.shape[0], A.shape[1]
+    b = B.shape[1]
+    return np.einsum('tij,tkl->tikjl', A, B).reshape(T, a * b, a * b)
+
+
+class StructuredAnsatz:
+    """Brick-wall circuit U(x) reused for any N, with a vectorised exact-MC eval.
+
+    ``depth`` blocks of  [SU(2) layer -> ZZ chain -> input-encoding Ry layer],
+    followed by a final SU(2) layer; conditional rotation by ``theta``.  Far
+    fewer parameters than the general ``V diag(e^{-ixg}) W`` form, so scipy DE
+    is tractable for N = 3 (bound 7) and even N = 4 (bound 15).
+
+        U(x) = L_out . prod_{d=depth..1} [ ENC_d(x) . ZZ_d . SU2_d ]
+
+    where ENC_d(x) = (x) Ry(s_{d,i} x + o_{d,i}) and ZZ_d is a chain of
+    exp(-i J_{d,p}/2 . Z Z) entanglers.
+    """
+
+    def __init__(self, N, depth=2, tau_max=15, washout=100, lam=1e-8,
+                 train_frac=0.5):
+        self.N = N
+        self.D = 2 ** N
+        self.depth = depth
+        self.rc = ExactRC(N, tau_max=tau_max, washout=washout, lam=lam,
+                          train_frac=train_frac)
+        self.zvals = self.rc.zvals          # (D, N) Z eigenvalues per qubit
+        self.pairs = [(i, i + 1) for i in range(N - 1)]
+        self.n_su2 = 3 * N
+        self.n_zz = max(0, N - 1)
+        self.n_enc = 2 * N
+        self.nblock = self.n_su2 + self.n_zz + self.n_enc
+        self.ndim = depth * self.nblock + self.n_su2 + 1
+
+    # ---- parameter handling ---------------------------------------------
+    def bounds(self):
+        b = []
+        for _ in range(self.depth):
+            b += [(-np.pi, np.pi)] * self.n_su2
+            b += [(-np.pi, np.pi)] * self.n_zz
+            b += [(-2.0, 2.0), (-np.pi, np.pi)] * self.N      # (s_i, o_i)
+        b += [(-np.pi, np.pi)] * self.n_su2                   # L_out
+        b += [(0.0, np.pi)]                                   # theta
+        return b
+
+    def unpack(self, p):
+        idx, blocks = 0, []
+        for _ in range(self.depth):
+            su2 = p[idx:idx + self.n_su2]; idx += self.n_su2
+            zz = p[idx:idx + self.n_zz]; idx += self.n_zz
+            enc = p[idx:idx + self.n_enc]; idx += self.n_enc
+            blocks.append((su2, zz, enc))
+        lout = p[idx:idx + self.n_su2]; idx += self.n_su2
+        theta = p[idx]
+        return blocks, lout, theta
+
+    # ---- circuit layers --------------------------------------------------
+    def _su2_layer(self, ang):
+        M = np.array([[1.0 + 0j]])
+        for i in range(self.N):
+            M = np.kron(M, _su2(ang[3 * i], ang[3 * i + 1], ang[3 * i + 2]))
+        return M
+
+    def _zz_diag(self, Js):
+        ang = np.zeros(self.D)
+        for p_idx, (i, j) in enumerate(self.pairs):
+            ang += Js[p_idx] * self.zvals[:, i] * self.zvals[:, j]
+        return np.exp(-0.5j * ang)          # diagonal vector (length D)
+
+    def _enc_layer(self, enc, x_seq):
+        """Batched encoding layer ENC(x): (T, D, D)."""
+        T = len(x_seq)
+        M = np.broadcast_to(np.eye(1, dtype=complex), (T, 1, 1))
+        for i in range(self.N):
+            s, o = enc[2 * i], enc[2 * i + 1]
+            ang = s * x_seq + o                      # (T,)
+            c, sn = np.cos(ang / 2), np.sin(ang / 2)
+            g = np.empty((T, 2, 2), dtype=complex)
+            g[:, 0, 0] = c; g[:, 0, 1] = -sn
+            g[:, 1, 0] = sn; g[:, 1, 1] = c
+            M = _bkron(M, g)
+        return M
+
+    # ---- U(x) for all x, vectorised -------------------------------------
+    def U_all(self, p, x_seq):
+        blocks, lout_p, theta = self.unpack(p)
+        Lout = self._su2_layer(lout_p)
+        acc = None
+        for d in range(self.depth):
+            su2_p, zz_p, enc_p = blocks[d]
+            S_d = self._zz_diag(zz_p)[:, None] * self._su2_layer(su2_p)   # (D,D)
+            ENC_d = self._enc_layer(enc_p, x_seq)                         # (T,D,D)
+            step = ENC_d @ S_d
+            acc = step if acc is None else step @ acc
+        U = Lout @ acc                                                    # (T,D,D)
+        return U, theta
+
+    def T_all(self, p, x_seq):
+        U, theta = self.U_all(p, x_seq)
+        Psi = self.rc.rotated_basis(theta)
+        return np.abs(U @ Psi.T) ** 2, theta            # (T,D,D), column-stochastic
+
+    # ---- exact MC --------------------------------------------------------
+    def features(self, p, x_seq):
+        T, _ = self.T_all(p, x_seq)
+        return self.rc.features_from_T(T)
+
+    def mc(self, p, x_seq, max_delay=None, lam=None, train_frac=None):
+        F = self.features(p, x_seq)
+        rc = self.rc
+        mcs, tot = memory_capacity(
+            F[rc.washout:], x_seq, washout=rc.washout,
+            max_delay=rc.tau_max if max_delay is None else max_delay,
+            lam=rc.lam if lam is None else lam,
+            train_frac=rc.train_frac if train_frac is None else train_frac)
+        return tot, mcs
+
+    def neg_mc(self, p, x_seq):
+        return -self.mc(p, x_seq)[0]
+
 
 # --------------------------------------------------------------------------
 # Optimisation
@@ -186,6 +347,111 @@ def optimize(N, x_seq=None, tau_max=15, washout=100, seed=1, maxiter=150,
                 tau_max=tau_max, washout=washout)
 
 
+# --------------------------------------------------------------------------
+# Structured multi-start search (parallel across cores)
+# --------------------------------------------------------------------------
+def _struct_worker(cfg):
+    """Top-level worker (picklable) running one structured-ansatz DE restart."""
+    sa = StructuredAnsatz(cfg['N'], depth=cfg['depth'], tau_max=cfg['tau_max'],
+                          washout=cfg['washout'])
+    x_seq = cfg['x_seq']
+    res = differential_evolution(
+        sa.neg_mc, sa.bounds(), args=(x_seq,), maxiter=cfg['maxiter'],
+        popsize=cfg['popsize'], tol=1e-9, seed=cfg['seed'], polish=True,
+        mutation=(0.3, 1.3), recombination=0.85)
+    tot, mcs = sa.mc(res.x, x_seq)
+    return dict(N=cfg['N'], depth=cfg['depth'], seed=cfg['seed'], ndim=sa.ndim,
+                params=res.x.tolist(), mc_total=float(tot), mc_tau=mcs.tolist(),
+                nfev=int(res.nfev))
+
+
+def optimize_structured(N, depths=(2,), seeds=(1, 2, 3, 4), x_seq=None,
+                        tau_max=15, washout=100, maxiter=150, popsize=20,
+                        n_workers=None, verbose=True):
+    """Parallel multi-start over (depth, seed); return (best, all_runs)."""
+    if x_seq is None:
+        x_seq = np.random.default_rng(0).uniform(-1, 1, 700)
+    cfgs = [dict(N=N, depth=d, seed=s, maxiter=maxiter, popsize=popsize,
+                 tau_max=tau_max, washout=washout, x_seq=x_seq)
+            for d in depths for s in seeds]
+    n_workers = min(len(cfgs), max(1, (os.cpu_count() or 2) - 1)) \
+        if n_workers is None else n_workers
+    t0 = time.time()
+    with Pool(n_workers) as pool:
+        runs = pool.map(_struct_worker, cfgs)
+    runs.sort(key=lambda r: -r['mc_total'])
+    best = runs[0]
+    if verbose:
+        print(f'\nN={N} structured multi-start: {len(cfgs)} restarts on '
+              f'{n_workers} workers, {time.time() - t0:.0f}s')
+        for r in runs:
+            print(f"  depth={r['depth']} seed={r['seed']}  "
+                  f"MC={r['mc_total']:.4f}  ({r['nfev']} evals)")
+        prof = '  '.join(f'{v:.3f}' for v in best['mc_tau'][:8])
+        print(f"BEST: depth={best['depth']} seed={best['seed']}  "
+              f"MC={best['mc_total']:.4f}  (bound 2^N-1 = {2**N - 1})")
+        print(f'      MC_tau[0:8] = {prof}')
+    return best, runs
+
+
+def diagnostics(N, depth, params, x_seq=None, verify_len=5000):
+    """T_0 spectrum, controllability-Gramian SVs, and short/long-sequence MC."""
+    sa = StructuredAnsatz(N, depth=depth)
+    params = np.asarray(params, dtype=float)
+    if x_seq is None:
+        x_seq = np.random.default_rng(0).uniform(-1, 1, 700)
+    D = sa.D
+    eps = 1e-4
+    grid = np.array([0.0, eps, -eps])
+    Tg, _ = sa.T_all(params, grid)
+    T0, dTdx = Tg[0], (Tg[1] - Tg[2]) / (2 * eps)
+    ev = np.sort(np.abs(np.linalg.eigvals(T0)))[::-1]
+    w, Vv = np.linalg.eig(T0)
+    k = int(np.argmin(np.abs(w - 1.0)))
+    qstar = np.real(Vv[:, k]); qstar = qstar / qstar.sum()
+    b = dTdx @ qstar
+    C = np.empty((D, D)); v = b.copy()
+    for j in range(D):
+        C[:, j] = v; v = T0 @ v
+    sv = np.linalg.svd(C, compute_uv=False)
+    sv_n = (sv / sv[0]).tolist() if sv[0] > 0 else sv.tolist()
+    eff_rank = int((sv > 1e-3 * sv[0]).sum()) if sv[0] > 0 else 0
+    xv = np.random.default_rng(123).uniform(-1, 1, verify_len)
+    tot_long, mcs_long = sa.mc(params, xv, lam=1e-8)
+    tot_short, _ = sa.mc(params, x_seq, lam=1e-8)
+    return dict(T0_spectrum=ev.tolist(), ctrl_sv_normalised=sv_n,
+                ctrl_eff_rank=eff_rank, mc_short=float(tot_short),
+                mc_long=float(tot_long), mc_tau_long=mcs_long.tolist())
+
+
+def _merge_json(key, payload):
+    out = REPO / 'scripts' / 'optimal_nqubit_rc_result.json'
+    data = json.loads(out.read_text()) if out.exists() else {}
+    data[key] = payload
+    out.write_text(json.dumps(data, indent=2))
+    print(f'\nmerged {key} into {out}')
+
+
+def run_structured(N, depths, seeds, maxiter, popsize, verify_len=5000):
+    x_seq = np.random.default_rng(0).uniform(-1, 1, 700)
+    best, runs = optimize_structured(N, depths=depths, seeds=seeds, x_seq=x_seq,
+                                     maxiter=maxiter, popsize=popsize)
+    diag = diagnostics(N, best['depth'], best['params'], x_seq=x_seq,
+                       verify_len=verify_len)
+    print(f"  verify: MC_short={diag['mc_short']:.4f}  "
+          f"MC_long={diag['mc_long']:.4f}  ctrl_eff_rank={diag['ctrl_eff_rank']}"
+          f"  (bound {2**N - 1})")
+    print(f"  T_0 |eig| = {np.round(diag['T0_spectrum'], 3)}")
+    # keep only the summary per restart (drop the bulky per-run params arrays;
+    # the winning params are stored at the top level via dict(best, ...))
+    runs_slim = [{k: v for k, v in r.items() if k != 'params'} for r in runs]
+    payload = dict(best, bound=2 ** N - 1, all_runs=runs_slim, diagnostics=diag,
+                   x_seq_len=len(x_seq), ansatz='structured',
+                   tau_max=15, washout=100)
+    _merge_json(f'N{N}', payload)
+    return payload
+
+
 def main():
     rng = np.random.default_rng(0)
     x_seq = rng.uniform(-1, 1, 700)
@@ -193,9 +459,21 @@ def main():
     for N in (1, 2):
         results[f'N{N}'] = optimize(N, x_seq=x_seq, seed=1)
     out = REPO / 'scripts' / 'optimal_nqubit_rc_result.json'
-    out.write_text(json.dumps(results, indent=2))
+    data = json.loads(out.read_text()) if out.exists() else {}
+    data.update(results)
+    out.write_text(json.dumps(data, indent=2))
     print(f'\nwrote {out}')
 
 
 if __name__ == '__main__':
-    main()
+    cmd = sys.argv[1] if len(sys.argv) > 1 else 'main'
+    if cmd == 'n3':
+        # the L-BFGS-B polish does most of the work, so a light DE + several
+        # restarts reaches the bound far faster than a single deep DE.
+        run_structured(3, depths=(2, 3), seeds=(1, 2, 3, 4),
+                       maxiter=20, popsize=12, verify_len=8000)
+    elif cmd == 'n4':
+        run_structured(4, depths=(2, 3), seeds=(1, 2, 3, 4),
+                       maxiter=30, popsize=12, verify_len=8000)
+    else:
+        main()

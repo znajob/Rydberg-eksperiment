@@ -22,7 +22,7 @@ def code(t): CELLS.append(nbf.v4.new_code_cell(t))
 
 
 # =====================================================================
-md(r"""# Optimal memory capacity of a 1-2 qubit reservoir computer
+md(r"""# Optimal memory capacity of a 1-4 qubit reservoir computer
 
 **Protocol (fixed).** At each step we apply an input-encoding unitary
 $U(x_t)$, do a projective measurement in the computational basis, and apply
@@ -60,8 +60,11 @@ memory capacity $\le$ dimension of the reservoir state space) then gives
 
 $$\boxed{\ \mathrm{MC}_\mathrm{total}\ \le\ 2^N-1\ }$$
 
-$\;\;\Rightarrow\;$ **1 for a single qubit, 3 for two qubits.** Below we show
-both bounds are *tight*: the optimizer saturates them.""")
+$\;\;\Rightarrow\;$ **1, 3, 7, 15 for $N=1,2,3,4$.** Below we show the bound is
+*tight* and saturated exactly for $N=1$ (analytic), $N=2$ and $N=3$ (a structured
+ansatz reaches $\mathrm{MC}\approx 7$). For $N=4$ the optimizer reaches
+$\mathrm{MC}\approx 12.7$ of $15$ — saturating the bound gets harder as the number
+of modes grows (Section 5).""")
 
 code("""import sys, json
 from pathlib import Path
@@ -72,7 +75,7 @@ import matplotlib.pyplot as plt
 REPO = Path.cwd().parent if Path.cwd().name == 'notebooks' else Path.cwd()
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / 'scripts'))
-from optimize_nqubit_rc import ExactRC
+from optimize_nqubit_rc import ExactRC, StructuredAnsatz
 from rydberg_qrc.train import memory_capacity
 
 FIG_DIR = REPO / 'figures' / 'optimal_2qubit_rc'
@@ -227,7 +230,156 @@ is linearly combined to synthesize a sharp 3-tap recall. So:
 * optimal $\mathrm{MC}=3$  $\;\;\Leftrightarrow\;\;$ three balanced leaky modes (found numerically).""")
 
 # =====================================================================
-md(r"""## 5. Connection to the Rydberg reservoir
+md(r"""## 5. Three and four qubits — saturating (and approaching) the bound
+
+For $N=3$ the general $U(x)=V\,\mathrm{diag}(e^{-ixg})\,W$ form has
+$2\cdot(2^N)^2+2^N+1 = 137$ real parameters — far too many for a global search.
+But full generality is unnecessary: a shallow **brick-wall circuit** — per-qubit
+$SU(2)$ layers, nearest-neighbour $ZZ$ entanglers, a per-qubit input-encoding
+layer $\bigotimes_i R_y(s_i x + o_i)$, and the conditional rotation $\theta$ —
+has only $\sim\!44$ parameters and is expressive enough. A parallel multi-start
+over depth $\in\{2,3\}$ and several seeds, each polished by L-BFGS-B, lands at
+$\mathrm{MC}\approx 7$: the full $(2^3-1)$-dimensional reservoir state is used as
+**seven near-independent delay taps**.
+
+The heavy search is `python3 scripts/optimize_nqubit_rc.py n3` (cached in the
+JSON). The number is then validated three independent ways by
+`python3 scripts/verify_nqubit_rc.py 3`: (i) the exact MC is stable as the
+sequence length grows to $2\times10^4$; (ii) a **from-scratch Monte-Carlo
+trajectory simulation** — apply $U(x)$, sample a projective measurement, apply
+the conditional rotation, repeat, pure states only — reproduces the exact
+Z-correlator features as $1/\sqrt{\text{shots}}$; (iii) the linearised
+input-driven map has 7 controllable modes.""")
+
+code(r"""rec3 = RES['N3']
+sa3 = StructuredAnsatz(3, depth=rec3['depth'], tau_max=rec3['tau_max'],
+                       washout=rec3['washout'])
+tot3, mc3 = sa3.mc(np.array(rec3['params']), x_seq)
+mc3 = np.array(mc3)
+d3 = rec3['diagnostics']
+print(f"N=3 best: depth={rec3['depth']}, theta={sa3.unpack(np.array(rec3['params']))[2]:.3f}"
+      f"  ->  MC_total = {tot3:.4f}   (bound 2^3-1 = 7)")
+print(f"  MC_tau[0:8]          = {np.round(mc3[:8],3)}")
+print(f"  long-seq (8000) MC   = {d3['mc_long']:.4f}   "
+      f"controllable modes = {d3['ctrl_eff_rank']} / 7")
+print(f"  T_0 |eig|            = {np.round(d3['T0_spectrum'],3)}")
+print('  multi-start spread (top restarts):')
+for r in sorted(rec3['all_runs'], key=lambda r: -r['mc_total'])[:6]:
+    print(f"    depth={r['depth']} seed={r['seed']}   MC={r['mc_total']:.3f}")
+
+# N=4 (stretch): the bound 15 is only partially reached
+rec4 = RES['N4']
+sa4 = StructuredAnsatz(4, depth=rec4['depth'], tau_max=rec4['tau_max'],
+                       washout=rec4['washout'])
+tot4, mc4 = sa4.mc(np.array(rec4['params']), x_seq)   # ~12 s (D=16)
+mc4 = np.array(mc4); d4 = rec4['diagnostics']
+print(f"\nN=4 best: depth={rec4['depth']}  ->  MC_total = {tot4:.4f}   (bound 15)")
+print(f"  MC_tau[0:9]          = {np.round(mc4[:9],3)}")
+print(f"  long-seq (8000) MC   = {d4['mc_long']:.4f}   "
+      f"controllable modes = {d4['ctrl_eff_rank']} / 15")
+print('  -> reaches ~85% of the bound: only 12 of 15 modes were excited; '
+      'saturation gets harder as N grows.')""")
+
+code(r"""fig, (axL, axR) = plt.subplots(1, 2, figsize=(11.5, 4.3))
+# (left) optimized memory profiles for N = 1..4
+for mc, tot, N, col in [(mc1, tot1, 1, 'C3'), (mc2, tot2, 2, 'C0'),
+                        (mc3, tot3, 3, 'C2'), (mc4, tot4, 4, 'C1')]:
+    axL.plot(np.arange(len(mc)), mc, 'o-', ms=4, color=col,
+             label=f'N={N}  (MC={tot:.2f}, bound {2**N-1})')
+axL.set_xlabel(r'delay $\tau$'); axL.set_ylabel(r'MC$_\tau$')
+axL.set_xlim(-0.5, 12); axL.set_ylim(0, 1.05)
+axL.set_title('Optimized memory profiles'); axL.legend(); axL.grid(alpha=0.3)
+# (right) total MC vs the 2^N-1 bound
+Ns = np.array([1, 2, 3, 4]); bound = 2**Ns - 1
+mctot = np.array([tot1, tot2, tot3, tot4])
+axR.plot(Ns, bound, 'k--s', label=r'bound $2^N-1$')
+axR.plot(Ns, mctot, 'o-', color='C2', ms=8, label='optimized MC')
+for n, b, m in zip(Ns, bound, mctot):
+    axR.annotate(f'{m:.2f}', (n, m), textcoords='offset points', xytext=(6, -12))
+axR.set_xticks(Ns); axR.set_xlabel('number of qubits $N$')
+axR.set_ylabel(r'MC$_\mathrm{total}$')
+axR.set_title('Saturates for N<=3; ~85% at N=4')
+axR.legend(); axR.grid(alpha=0.3)
+plt.tight_layout(); save_fig('02_mc_vs_bound_N1234'); plt.show()""")
+
+# =====================================================================
+md(r"""### 5.1. Exact capacity vs finite-shot accessibility — a crucial caveat
+
+$\mathrm{MC}=7$ is an **infinite-shot** statement: the exact-MC machinery
+propagates the *shot-averaged* reservoir state. Two independent checks
+(`scripts/verify_nqubit_rc.py 3`) sharpen what that does and does not mean:
+
+* **Exact MC is genuinely $\approx 7$** — stable as the sequence grows to
+  $2\times10^4$ and as the ridge $\lambda\to 0$ (the $7.05$ at 700 samples is
+  finite-sample bias that converges *down* to $6.997$). It is **not** a
+  $\lambda\to 0$ overfitting artifact.
+* **But the deep taps live in weakly-excited modes.** The controllability
+  singular values span $[1,\,0.43,\,0.15,\,0.046,\,0.011,\,0.004,\,0.002]$ —
+  three orders of magnitude. So with a larger ridge the MC drops (the weak modes
+  are regularized away), and — decisively — a **from-scratch Monte-Carlo
+  trajectory simulation** (pure states; apply $U(x)$, sample, collapse, rotate)
+  reproduces the exact $Z$-correlator features as $1/\sqrt{\text{shots}}$, yet
+  the MC recovered from *finite* shots stays far below 7 ($\approx 0.9$ at
+  $3.2\times10^4$ shots). The deeper memory is buried in modes whose signal is
+  swamped by shot noise.
+
+**The lesson.** The $2^N-1$ bound is mathematically tight, but beyond the first
+$\sim\!1\text{–}2$ delay taps the capacity is encoded in exponentially
+weakly-coupled high-order correlators ($\langle Z_iZ_jZ_k\rangle$ …) and is
+therefore **exponentially expensive to read out**. This is the same wall a
+*physical* measured reservoir hits — and a second reason (beyond scrambling
+dynamics) the Rydberg array sits at low realized MC.""")
+
+code(r"""from verify_nqubit_rc import load_reservoir, exact_features
+U_of_x, theta_v, Psi_v, OBS_v, rc_v, rec_v = load_reservoir(3)
+
+# (a) exact MC is stable and ridge-robust at small lambda; drops at large lambda
+xv = np.random.default_rng(7).uniform(-1, 1, 8000)
+Fex = exact_features(U_of_x, Psi_v, OBS_v, xv)
+print('exact MC (seq=8000) vs ridge:')
+for lam in (1e-8, 1e-6, 1e-4):
+    _, tot = memory_capacity(Fex[100:], xv, washout=100, max_delay=15,
+                             lam=lam, train_frac=0.5)
+    print(f'   lambda={lam:.0e}  ->  MC = {tot:.3f}')
+
+# (b) finite-shot trajectory simulation: features -> exact, but MC stays low
+D = 8; seq = 1200
+xv2 = np.random.default_rng(11).uniform(-1, 1, seq)
+Us = [U_of_x(x) for x in xv2]; OBST = OBS_v.T
+Fex2 = exact_features(U_of_x, Psi_v, OBS_v, xv2)
+shots_list = [1000, 4000, 16000, 64000]; mc_fs = []; rms_fs = []
+rng = np.random.default_rng(2024)
+for S in shots_list:
+    psi = np.zeros((S, D), complex); psi[:, 0] = 1.0
+    Fsum = np.zeros((seq, OBS_v.shape[0]))
+    for t in range(seq):
+        phi = psi @ Us[t].T; pr = np.abs(phi) ** 2; pr /= pr.sum(1, keepdims=True)
+        c = (np.cumsum(pr, 1) < rng.random(S)[:, None]).sum(1); c = np.clip(c, 0, D - 1)
+        Fsum[t] = OBST[c].sum(0); psi = Psi_v[c]
+    Fmc = Fsum / S
+    rms_fs.append(np.sqrt(np.mean((Fmc[100:] - Fex2[100:]) ** 2)))
+    _, m = memory_capacity(Fmc[100:], xv2, washout=100, max_delay=15, lam=1e-6,
+                           train_frac=0.5)
+    mc_fs.append(m)
+_, mc_ex = memory_capacity(Fex2[100:], xv2, washout=100, max_delay=15, lam=1e-6,
+                           train_frac=0.5)
+print(f'\nfinite-shot MC {[round(v,2) for v in mc_fs]}  vs exact {mc_ex:.2f}  (bound 7)')
+
+fig, (axA, axB) = plt.subplots(1, 2, figsize=(11.5, 4.2))
+axA.loglog(shots_list, rms_fs, 'o-', color='C0', label='feature RMS error')
+axA.loglog(shots_list, rms_fs[0] * np.sqrt(shots_list[0] / np.array(shots_list)),
+           'k--', alpha=0.6, label=r'$\propto 1/\sqrt{S}$')
+axA.set_xlabel('shots $S$'); axA.set_ylabel('RMS$(F_\\mathrm{shot}-F_\\mathrm{exact})$')
+axA.set_title('Trajectory features converge to exact'); axA.legend(); axA.grid(alpha=0.3, which='both')
+axB.semilogx(shots_list, mc_fs, 'o-', color='C0', label='finite-shot MC')
+axB.axhline(mc_ex, ls='--', color='C2', label=f'exact MC = {mc_ex:.1f}')
+axB.axhline(7, ls=':', color='k', label='bound 7')
+axB.set_xlabel('shots $S$'); axB.set_ylabel(r'MC$_\mathrm{total}$')
+axB.set_title('...yet finite-shot MC stays far below 7'); axB.legend(); axB.grid(alpha=0.3)
+plt.tight_layout(); save_fig('03_exact_vs_finite_shot'); plt.show()""")
+
+# =====================================================================
+md(r"""## 6. Connection to the Rydberg reservoir
 
 This optimal $U(x)$ is exactly what a *physical* reservoir is trying — and
 failing — to be. A single global Rydberg quench $e^{-i\tau H(\Omega,\Delta_0+s
@@ -247,8 +399,15 @@ $\mathrm{MC}\approx 0.1$, horizon $\sim 2$ — far below its $2^6-1=63$ ceiling
   eigenvalues) but also a constraint (its product-state collapse caps the
   correlation channels).
 
-**Reproduce the optima:** `python3 scripts/optimize_nqubit_rc.py`
-(writes `scripts/optimal_nqubit_rc_result.json`).""")
+The $N=3$ result sharpens the lesson: the $2^N-1$ ceiling is reachable
+(MC $1\to3\to7$ for $N=1\to2\to3$) **whenever** $U(x)$ is engineered so the
+induced linear map has $2^N-1$ active, slowly-decaying modes — but a generic
+global Rydberg quench activates only $\sim\!1$ of its $63$ available modes.
+
+**Reproduce:** `python3 scripts/optimize_nqubit_rc.py` (N=1,2 general form) and
+`python3 scripts/optimize_nqubit_rc.py n3` (N=3 structured search); validate with
+`python3 scripts/verify_nqubit_rc.py 3`. All write/read
+`scripts/optimal_nqubit_rc_result.json`.""")
 
 
 # =====================================================================
