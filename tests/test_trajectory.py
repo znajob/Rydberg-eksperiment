@@ -64,3 +64,68 @@ def test_sparse_path_runs():
     o = r.run_trajectory(np.random.default_rng(0).random(10),
                          rng=np.random.default_rng(0))
     assert o.shape == (10, 4)
+
+
+def test_rotate_mode_shape_and_binary():
+    # Rotate mode records the raw measured occupation -> still binary, same shape.
+    r = TrajectoryReservoir(n=2, m=2, C6=2.0, tau=1.0, damp_prob=0.15,
+                            damp_mode="rotate")
+    o = r.run_trajectory(np.random.default_rng(0).random(20),
+                         rng=np.random.default_rng(0))
+    assert o.shape == (20, 4)
+    assert set(np.unique(o)).issubset({0.0, 1.0})
+
+
+def test_rotate_zero_damping_equals_flip_zero_damping():
+    # theta = 0 at damp_prob = 0: the rotation is the identity, so the
+    # post-measurement state is the measured basis state -- identical to the
+    # flip channel with no damping. Same seed -> identical trajectory.
+    kw = dict(n=2, m=2, C6=2.0, tau=0.7, omega0=1.0, input_scale=1.5,
+              damp_prob=0.0)
+    u = np.random.default_rng(3).random(25)
+    o_flip = TrajectoryReservoir(damp_mode="flip", **kw).run_trajectory(
+        u, rng=np.random.default_rng(0))
+    o_rot = TrajectoryReservoir(damp_mode="rotate", **kw).run_trajectory(
+        u, rng=np.random.default_rng(0))
+    assert np.array_equal(o_flip, o_rot)
+
+
+def test_rotated_state_is_normalised_pure_product():
+    # The post-measurement state must stay a normalised pure state.
+    r = TrajectoryReservoir(n=2, m=2, C6=2.0, tau=1.0, damp_prob=0.3,
+                            damp_mode="rotate")
+    for bits in (np.array([0, 0, 0, 0]), np.array([1, 0, 1, 1]),
+                 np.array([1, 1, 1, 1])):
+        psi = r._rotated_state(bits)
+        assert psi.shape == (r.dim,)
+        assert np.isclose(np.vdot(psi, psi).real, 1.0)
+    # An all-ground measurement maps to |0...0> exactly.
+    psi0 = r._rotated_state(np.zeros(4, dtype=int))
+    assert np.isclose(psi0[0], 1.0)
+
+
+def test_rotate_injects_matching_ground_population():
+    # gamma = sin^2(theta/2): a single qubit measured |r> has |g> population
+    # equal to damp_prob after the rotation.
+    r = TrajectoryReservoir(n=1, m=1, C6=0.0, tau=1.0, damp_prob=0.25,
+                            damp_mode="rotate")
+    psi = r._rotated_state(np.array([1]))      # the single qubit measured |r>
+    p_ground = np.abs(psi[0]) ** 2
+    assert np.isclose(p_ground, 0.25)
+
+
+def test_rotate_extends_one_step_memory_over_flip():
+    # The coherent rotation must preserve more one-step memory than the
+    # classical flip at the same injected population (the Section 8 finding).
+    from rydberg_qrc.train import memory_capacity
+    kw = dict(n=2, m=3, a=1.0, b=1.0, C6=2.0, tau=2.0, omega0=1.0,
+              input_scale=2.0, damp_prob=0.15)
+    u = np.random.default_rng(7).uniform(0.0, 1.0, 400)
+    mc1 = {}
+    for mode in ("flip", "rotate"):
+        feat = TrajectoryReservoir(damp_mode=mode, **kw).run_mean(
+            u, n_shots=1500, rng=np.random.default_rng(0))
+        mcs, _ = memory_capacity(feat[40:], u, washout=40, max_delay=5,
+                                 lam=1e-6, train_frac=0.5)
+        mc1[mode] = mcs[1]
+    assert mc1["rotate"] > mc1["flip"] + 0.1
