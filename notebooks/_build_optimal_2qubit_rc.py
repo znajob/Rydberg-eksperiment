@@ -379,6 +379,59 @@ axB.set_title('...yet finite-shot MC stays far below 7'); axB.legend(); axB.grid
 plt.tight_layout(); save_fig('03_exact_vs_finite_shot'); plt.show()""")
 
 # =====================================================================
+md(r"""### 5.2. Engineering *better* shot dependence
+
+The fragility in 5.1 is a property of the **objective**, not the protocol:
+maximizing the exact ($\lambda\to0$) MC rewards sharp delay taps placed in
+exponentially weak modes. Change the objective and the reservoir changes
+character. If we train the readout at a **larger ridge $\lambda$**, large-weight
+weak-mode readouts are penalized, so the optimizer is forced to store memory in
+*well-conditioned* modes — exactly the modes that survive a
+$1/\sqrt{\text{shots}}$ noise floor. (We just sweep the training ridge in
+`optimize_structured(..., lam=·)`; everything else is identical.)
+
+This buys a clean Pareto trade-off. The exact-MC-optimal reservoir
+($\lambda=10^{-8}$, exact MC $=7$) is almost unusable at finite shots, while a
+finite-shot-aware optimum ($\lambda\approx10^{-4}$) gives up exact capacity
+(exact MC $\approx5$) but delivers about **$4\times$ more *usable* memory**:
+finite-shot MC $\approx4.4$ at $64$k shots versus $\approx1.1$ for the
+exact-optimal reservoir, and it realizes $\sim\!90\%$ of its own exact capacity.
+The takeaway: **optimize for the shot budget you actually have** — exact MC is
+the wrong target for a real measured reservoir.
+(Experiment: `python3 scripts/shot_robust_n3.py`.)""")
+
+code(r"""SR = json.loads((REPO / 'scripts' / 'shot_robust_n3_result.json').read_text())
+shots = np.array(SR['shots']); i64 = list(SR['shots']).index(64000)
+res = sorted(SR['results'], key=lambda r: r['lam'])
+
+fig, (axL, axR) = plt.subplots(1, 2, figsize=(11.5, 4.3))
+for r in res:
+    base = r['lam'] <= 1e-7
+    lab = ('exact-optimal (MC 7)' if base else
+           f"train lam={r['lam']:.0e} (exact {r['exact_mc']:.1f})")
+    axL.semilogx(shots, r['finite_shot_mc'], 'o-',
+                 lw=3 if base else 1.6, color='C3' if base else None, label=lab)
+axL.axhline(7, ls=':', color='k', alpha=0.5)
+axL.set_xlabel('shots S'); axL.set_ylabel('finite-shot MC (realized)')
+axL.set_title('Usable memory vs shot budget'); axL.legend(fontsize=7)
+axL.grid(alpha=0.3, which='both')
+
+ex = [r['exact_mc'] for r in res]; fs = [r['finite_shot_mc'][i64] for r in res]
+axR.scatter(ex, fs, c=['C3' if r['lam'] <= 1e-7 else 'C0' for r in res], s=60, zorder=3)
+for r, x, y in zip(res, ex, fs):
+    tag = 'exact-opt' if r['lam'] <= 1e-7 else f"{r['lam']:.0e}"
+    axR.annotate(tag, (x, y), textcoords='offset points', xytext=(6, -2), fontsize=7)
+axR.set_xlabel('exact MC (infinite-shot)')
+axR.set_ylabel('finite-shot MC @ 64k shots')
+axR.set_title('Exact capacity is NOT usable capacity'); axR.grid(alpha=0.3)
+plt.tight_layout(); save_fig('04_shot_robust_n3'); plt.show()
+
+best = max(res, key=lambda r: r['finite_shot_mc'][i64])
+print(f"best finite-shot MC @64k = {best['finite_shot_mc'][i64]:.2f} "
+      f"at train lam={best['lam']:.0e} (exact MC {best['exact_mc']:.2f}); "
+      f"exact-optimal reservoir gives only {res[0]['finite_shot_mc'][i64]:.2f}.")""")
+
+# =====================================================================
 md(r"""## 6. Connection to the Rydberg reservoir
 
 This optimal $U(x)$ is exactly what a *physical* reservoir is trying — and

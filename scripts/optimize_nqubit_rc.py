@@ -351,9 +351,15 @@ def optimize(N, x_seq=None, tau_max=15, washout=100, seed=1, maxiter=150,
 # Structured multi-start search (parallel across cores)
 # --------------------------------------------------------------------------
 def _struct_worker(cfg):
-    """Top-level worker (picklable) running one structured-ansatz DE restart."""
+    """Top-level worker (picklable) running one structured-ansatz DE restart.
+
+    ``cfg['lam']`` is the TRAINING ridge used in the optimization objective.
+    A larger lam suppresses high-weight weak-mode readouts, so the optimizer
+    favours well-conditioned (finite-shot-robust) memory at some cost in the
+    lambda->0 exact MC.
+    """
     sa = StructuredAnsatz(cfg['N'], depth=cfg['depth'], tau_max=cfg['tau_max'],
-                          washout=cfg['washout'])
+                          washout=cfg['washout'], lam=cfg.get('lam', 1e-8))
     x_seq = cfg['x_seq']
     res = differential_evolution(
         sa.neg_mc, sa.bounds(), args=(x_seq,), maxiter=cfg['maxiter'],
@@ -361,18 +367,22 @@ def _struct_worker(cfg):
         mutation=(0.3, 1.3), recombination=0.85)
     tot, mcs = sa.mc(res.x, x_seq)
     return dict(N=cfg['N'], depth=cfg['depth'], seed=cfg['seed'], ndim=sa.ndim,
-                params=res.x.tolist(), mc_total=float(tot), mc_tau=mcs.tolist(),
-                nfev=int(res.nfev))
+                lam=cfg.get('lam', 1e-8), params=res.x.tolist(),
+                mc_total=float(tot), mc_tau=mcs.tolist(), nfev=int(res.nfev))
 
 
 def optimize_structured(N, depths=(2,), seeds=(1, 2, 3, 4), x_seq=None,
                         tau_max=15, washout=100, maxiter=150, popsize=20,
-                        n_workers=None, verbose=True):
-    """Parallel multi-start over (depth, seed); return (best, all_runs)."""
+                        n_workers=None, verbose=True, lam=1e-8):
+    """Parallel multi-start over (depth, seed); return (best, all_runs).
+
+    ``lam`` is the training ridge in the optimization objective (default 1e-8
+    targets exact MC; larger values target finite-shot-robust MC).
+    """
     if x_seq is None:
         x_seq = np.random.default_rng(0).uniform(-1, 1, 700)
     cfgs = [dict(N=N, depth=d, seed=s, maxiter=maxiter, popsize=popsize,
-                 tau_max=tau_max, washout=washout, x_seq=x_seq)
+                 tau_max=tau_max, washout=washout, x_seq=x_seq, lam=lam)
             for d in depths for s in seeds]
     n_workers = min(len(cfgs), max(1, (os.cpu_count() or 2) - 1)) \
         if n_workers is None else n_workers
