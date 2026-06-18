@@ -66,6 +66,45 @@ ansatz reaches $\mathrm{MC}\approx 7$). For $N=4$ the optimizer reaches
 $\mathrm{MC}\approx 12.7$ of $15$ — saturating the bound gets harder as the number
 of modes grows (Section 5).""")
 
+md(r"""### 1.1. Proof
+
+**(A) The state lives on the $(2^N{-}1)$-simplex.** Measuring every step and
+re-preparing collapses the *shot-averaged* reservoir, at every step, to a
+classical mixture $\rho_t=\sum_b q_t[b]\,|\psi_b\rangle\langle\psi_b|$ of the
+$2^N$ **fixed** pure states $|\psi_b\rangle$ (the rotated basis states), weighted
+by a probability vector $q_t$. One step: after $U(x)$ the outcome distribution is
+$q_{t+1}[c]=\sum_b q_t[b]\,|\langle c|U(x)|\psi_b\rangle|^2=(T(x)\,q_t)[c]$, and the
+post-measurement+rotation state is again
+$\sum_c q_{t+1}[c]\,|\psi_c\rangle\langle\psi_c|$. The $|\psi_b\rangle$ are
+**history-independent**, so all memory is carried by $q_t\in\mathbb{R}^{2^N}$ with
+$\sum q=1$ — exactly $n=2^N-1$ free real dimensions. (Without measurement the
+state would be a full density matrix of dimension $4^N-1$; the measurement
+collapse is *precisely* what caps the memory at $2^N-1$.)
+
+**(B) An $n$-dimensional linearly-read reservoir has
+$\sum_\tau\mathrm{MC}_\tau\le n$ (Jaeger).** For i.i.d. zero-mean input $u$
+(variance $\sigma^2$), the optimal linear estimate of $u_{t-\tau}$ from the
+centred state $s_t=q_t-\mathbb{E}[q]$ gives
+$\mathrm{MC}_\tau=z_\tau^\top R^{-1}z_\tau/\sigma^2$, where
+$R=\mathbb{E}[s\,s^\top]$ ($n\times n$) and $z_\tau=\mathbb{E}[s_t\,u_{t-\tau}]$.
+The inputs at different delays are mutually orthogonal, so the best linear
+predictor of $s_t$ from the input history is
+$\hat s_t=\sum_\tau (z_\tau/\sigma^2)\,u_{t-\tau}$, with
+$\mathbb{E}[\hat s\hat s^\top]=\sigma^{-2}\sum_\tau z_\tau z_\tau^\top$. Orthogonal
+projection ($s=\hat s+$ residual $\perp$ inputs) gives
+$R=\mathbb{E}[s s^\top]\succeq\mathbb{E}[\hat s\hat s^\top]$, i.e.
+$M:=\sum_\tau z_\tau z_\tau^\top\preceq\sigma^2 R$. Therefore
+$$\sum_\tau \mathrm{MC}_\tau=\tfrac1{\sigma^2}\,\mathrm{tr}\!\big(R^{-1}M\big)
+\le\tfrac1{\sigma^2}\,\mathrm{tr}\!\big(R^{-1}\sigma^2R\big)=\mathrm{tr}(I_n)=n,$$
+using $\mathrm{tr}\!\big(R^{-1}(\sigma^2R-M)\big)
+=\mathrm{tr}\!\big(R^{-1/2}(\sigma^2R-M)R^{-1/2}\big)\ge0$. (If $R$ is singular,
+restrict to its range; the bound becomes $\mathrm{rank}\,R\le n$.)
+
+**(A)$+$(B)** give $\boxed{\ \mathrm{MC}_\mathrm{total}\le 2^N-1\ }$. The full
+Pauli-$Z$-correlator readout is an invertible linear map of $q$ (rank $2^N-1$ on
+the centred simplex), so it **attains** the bound whenever the induced map $T$ is
+controllable — which the $N=1\,(=1),\,2\,(=3),\,3\,(=7)$ optima achieve.""")
+
 code("""import sys, json
 from pathlib import Path
 import numpy as np
@@ -461,6 +500,73 @@ global Rydberg quench activates only $\sim\!1$ of its $63$ available modes.
 `python3 scripts/optimize_nqubit_rc.py n3` (N=3 structured search); validate with
 `python3 scripts/verify_nqubit_rc.py 3`. All write/read
 `scripts/optimal_nqubit_rc_result.json`.""")
+
+# =====================================================================
+md(r"""## 7. Transferring the principles to the Rydberg reservoir
+
+Do these principles help a *physical* reservoir? The global-control Rydberg
+trajectory model uses
+$U(x)=e^{-i\tau H(\delta_0+sx)}$, $H=\tfrac{\Omega}{2}\sum_i\sigma^x_i-
+\delta\sum_i n_i+\sum_{i<j}V_{ij}n_in_j$. Measure-every-step $+$ the conditional
+rotation make its shot-averaged state the **same** classical $2^N$-simplex, so the
+exact-MC machinery above applies verbatim — just swap in the Rydberg $U(x)$
+(diagonalised per input value; `scripts/rydberg_mc_optimize.py`).
+
+**The bottleneck the theory predicts.** The input enters through the *global*
+detuning, so $\partial U/\partial x$ couples via the **symmetric** operator
+$\sum_i n_i$ — which excites only a few controllable modes. The optimal-RC lesson
+(Section 4) says: make the input coupling **asymmetric**. Two physically
+realizable knobs do this — static per-site detuning *disorder*, and *per-site
+input gains* $\delta_j=o_j+g_jx$ (the direct analog of the per-qubit
+$R_y(s_ix+o_i)$ encoding; local light shifts, Kornjaca et al. arXiv:2407.02553).
+
+**It works** (2×2, $N=4$, bound 15): breaking the symmetry raises the
+controllable-mode count $5\to7$ and the exact MC $4.9\to7.1$. And — exactly as in
+Section 5.1/5.2 — the exact-optimal configs are finite-shot fragile, but combining
+symmetry-breaking with a ridge-trained readout makes the memory *usable*
+($\sim\!10\times$ more finite-shot MC at $10^3$ shots).
+
+> *Aside.* This also corrects a folklore number: the Rydberg trajectory model
+> was thought to "cap at MC $\approx0.1$". That was $\mathrm{MC}_{avg}$ (mean
+> $\mathrm{MC}_\tau$ over 21 delays, $\div21$) at finite shots — not the standard
+> $\mathrm{MC}_{total}$, whose exact value is $\sim5$–$7$ here.""")
+
+code(r"""SU = json.loads((REPO / 'scripts' / 'rydberg_mc_summary.json').read_text())
+shots = np.array(SU['shots']); rows = SU['rows']
+exrows = {r['mode']: r for r in rows if r['train'] == 'exact'}
+robrows = {r['mode']: r for r in rows if r['train'] == 'robust'}
+print(f"2x2 Rydberg (N=4, bound {SU['bound']}):  exact MC by input-coupling mode")
+for mode in ('global', 'disorder', 'persite'):
+    r = exrows[mode]
+    print(f"  {mode:9s}: exact MC = {r['exact_mc']:.2f}   controllable modes = "
+          f"{r['ctrl_rank']}/{SU['bound']}")
+
+fig, (axL, axR) = plt.subplots(1, 2, figsize=(11.5, 4.3))
+modes = ['global', 'disorder', 'persite']
+vals = [exrows[mo]['exact_mc'] for mo in modes]
+ranks = [exrows[mo]['ctrl_rank'] for mo in modes]
+bars = axL.bar(modes, vals, color=['C3', 'C0', 'C2'])
+for bar, mo, rk in zip(bars, modes, ranks):
+    axL.text(bar.get_x() + bar.get_width() / 2, bar.get_height() + 0.1,
+             f'{rk} modes', ha='center', fontsize=9)
+axL.axhline(SU['bound'], ls=':', color='k', alpha=0.5, label=f"bound {SU['bound']}")
+axL.set_ylabel(r'exact MC$_\mathrm{total}$'); axL.set_ylim(0, SU['bound'] + 1)
+axL.set_title('Break the symmetric input coupling -> more modes'); axL.legend()
+axL.grid(alpha=0.3, axis='y')
+
+axR.semilogx(shots, exrows['persite']['finite_shot'], 'o--', color='C3',
+             label='per-site, exact-trained (fragile)')
+axR.semilogx(shots, robrows['persite']['finite_shot'], 'o-', color='C2',
+             label='per-site, ridge-trained (robust)')
+axR.semilogx(shots, robrows['global']['finite_shot'], 's-', color='C0',
+             label='global, ridge-trained')
+axR.set_xlabel('shots $S$'); axR.set_ylabel('finite-shot MC (usable)')
+axR.set_title('Symmetry-breaking + ridge-training -> usable memory')
+axR.legend(fontsize=7); axR.grid(alpha=0.3, which='both')
+plt.tight_layout(); save_fig('05_rydberg_transfer'); plt.show()
+print(f"\nusable (finite-shot) MC @1k shots: exact-optimal per-site "
+      f"{exrows['persite']['finite_shot'][0]:.2f}  ->  robust per-site "
+      f"{robrows['persite']['finite_shot'][0]:.2f}")""")
 
 
 # =====================================================================
