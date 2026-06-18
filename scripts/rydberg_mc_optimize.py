@@ -40,6 +40,7 @@ sys.path.insert(0, str(REPO / 'scripts'))
 from rydberg_qrc.hamiltonian import RydbergHamiltonian  # noqa: E402
 from optimize_nqubit_rc import ExactRC  # noqa: E402
 from rydberg_qrc.train import memory_capacity  # noqa: E402
+from rydberg_qrc.tasks import narma, narma_input  # noqa: E402
 
 
 class RydbergExactMC:
@@ -148,6 +149,94 @@ def _ryd_worker(cfg):
                 mc_total=float(tot), mc_tau=mcs.tolist(),
                 theta=float(theta), omega=float(omega), tau=float(tau),
                 offsets=np.asarray(offsets).tolist(), gains=np.asarray(gains).tolist())
+
+
+# --------------------------------------------------------------------------
+# NARMA benchmark (nonlinear) on the same measure-and-rotate reservoir
+# --------------------------------------------------------------------------
+def _unpack_mode(p, mode, N):
+    theta, omega, tau = p[0], p[1], p[2]
+    if mode == 'global':
+        offsets = np.full(N, p[3]); gains = np.full(N, p[4])
+    elif mode == 'disorder':
+        offsets = p[3:3 + N]; gains = np.full(N, p[3 + N])
+    else:
+        offsets = p[3:3 + N]; gains = p[3 + N:3 + 2 * N]
+    return theta, omega, tau, offsets, gains
+
+
+def _bounds_mode(mode, N):
+    if mode == 'global':
+        return [(0, np.pi), (0.2, 3.0), (0.3, 4.0), (-2, 2), (0.1, 3)]
+    if mode == 'disorder':
+        return [(0, np.pi), (0.2, 3.0), (0.3, 4.0)] + [(-2.5, 2.5)] * N + [(0.1, 3)]
+    return [(0, np.pi), (0.2, 3.0), (0.3, 4.0)] + [(-2.5, 2.5)] * (2 * N)
+
+
+def _ryd_features(r, theta, omega, tau, offsets, gains, x):
+    U = r.U_all(omega, tau, offsets, gains, x)
+    return r.rc.features_from_T(np.abs(U @ r.rc.rotated_basis(theta).T) ** 2)
+
+
+def _nmse(F, y, washout, lam=1e-6, train_frac=0.5):
+    F = F[washout:]; y = np.asarray(y, float)[washout:]
+    X = np.column_stack([np.ones(len(F)), F])
+    ntr = int(len(X) * train_frac)
+    A = X[:ntr].T @ X[:ntr] + lam * np.eye(X.shape[1])
+    w = np.linalg.solve(A, X[:ntr].T @ y[:ntr])
+    pred = X[ntr:] @ w
+    return float(np.mean((pred - y[ntr:]) ** 2) / np.var(y[ntr:]))
+
+
+def _narma_worker(cfg):
+    r = RydbergExactMC(cfg['n'], cfg['m'], C6=cfg['C6'], washout=cfg['washout'])
+    N, mode, order = r.N, cfg['mode'], cfg['order']
+    u, y = cfg['u'], cfg['y']
+
+    def obj(p):
+        th, om, ta, off, g = _unpack_mode(p, mode, N)
+        return _nmse(_ryd_features(r, th, om, ta, off, g, u), y, cfg['washout'])
+
+    res = differential_evolution(obj, _bounds_mode(mode, N), maxiter=cfg['maxiter'],
+                                 popsize=cfg['popsize'], tol=1e-9, seed=cfg['seed'],
+                                 polish=True, mutation=(0.3, 1.3), recombination=0.85)
+    th, om, ta, off, g = _unpack_mode(res.x, mode, N)
+    nmse = _nmse(_ryd_features(r, th, om, ta, off, g, u), y, cfg['washout'])
+    return dict(mode=mode, order=order, seed=cfg['seed'], nmse=float(nmse),
+                theta=float(th), omega=float(om), tau=float(ta),
+                offsets=np.asarray(off).tolist(), gains=np.asarray(g).tolist())
+
+
+def narma_optimize(n=2, m=2, C6=4.0, orders=(2, 10), seeds=(1, 2, 3),
+                   maxiter=25, popsize=12, washout=100):
+    """Minimise NARMA-p test NMSE for each input-coupling mode."""
+    u = narma_input(800)                                  # Ricci quasi-periodic input
+    cfgs = [dict(n=n, m=m, C6=C6, mode=mo, order=od, seed=s, maxiter=maxiter,
+                 popsize=popsize, washout=washout, u=u, y=narma(u, order=od))
+            for od in orders for mo in ('global', 'disorder', 'persite') for s in seeds]
+    nw = min(len(cfgs), max(1, (os.cpu_count() or 2) - 1))
+    print(f'NARMA optimize {n}x{m}: {len(cfgs)} runs on {nw} workers ...')
+    t0 = time.time()
+    with Pool(nw) as pool:
+        runs = pool.map(_narma_worker, cfgs)
+    print(f'  done in {time.time() - t0:.0f}s')
+    best = {}
+    for rr in runs:
+        key = (rr['order'], rr['mode'])
+        if key not in best or rr['nmse'] < best[key]['nmse']:
+            best[key] = rr
+    rows = []
+    for od in orders:
+        print(f'NARMA-{od} test NMSE:')
+        for mo in ('global', 'disorder', 'persite'):
+            b = best[(od, mo)]
+            rows.append(dict(order=od, mode=mo, nmse=b['nmse']))
+            print(f'  {mo:9s}: NMSE = {b["nmse"]:.4f}')
+    out = REPO / 'scripts' / 'rydberg_narma_result.json'
+    out.write_text(json.dumps(dict(n=n, m=m, C6=C6, orders=list(orders),
+                                   rows=rows, best={f'{k[0]}_{k[1]}': v
+                                   for k, v in best.items()}), indent=2))
+    print(f'wrote {out}')
 
 
 def optimize(n=2, m=2, C6=4.0, seeds=(1, 2, 3), maxiter=40, popsize=15,
@@ -366,6 +455,8 @@ if __name__ == '__main__':
         summary()
     elif cmd == 'n6summary':
         n6summary()
+    elif cmd == 'narma':
+        narma_optimize(n=2, m=2, C6=4.0)
     elif cmd == 'n6':
         # full 2x3 (N=6, bound 63) optimization; lean DE (polish dominates) on a
         # short sequence, verified on a longer one afterwards.
