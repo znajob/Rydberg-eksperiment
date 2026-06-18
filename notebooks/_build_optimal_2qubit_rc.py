@@ -521,10 +521,18 @@ input gains* $\delta_j=o_j+g_jx$ (the direct analog of the per-qubit
 $R_y(s_ix+o_i)$ encoding; local light shifts, Kornjaca et al. arXiv:2407.02553).
 
 **It works** (2×2, $N=4$, bound 15): breaking the symmetry raises the
-controllable-mode count $5\to7$ and the exact MC $4.9\to7.1$. And — exactly as in
+controllable-mode count $5\to7$ and the exact MC $4.9\to7.1$. The same holds at
+2×3 ($N=6$, bound 63): $8\to10$ modes, MC $7.2\to8.3$. And — exactly as in
 Section 5.1/5.2 — the exact-optimal configs are finite-shot fragile, but combining
 symmetry-breaking with a ridge-trained readout makes the memory *usable*
 ($\sim\!10\times$ more finite-shot MC at $10^3$ shots).
+
+**The ceiling of global control.** Note the reservoir excites only $\sim\!8$–$10$
+modes whether $N=4$ or $6$, so the *fraction* of the $2^N-1$ bound reached
+*shrinks* ($47\%$ at $N=4\to13\%$ at $N=6$): a single global input channel drives
+a sub-exponential number of controllable modes regardless of Hilbert-space size.
+Reaching the full bound would need per-site *time-dependent* control (a genuine
+shift register), not available with a global drive.
 
 > *Aside.* This also corrects a folklore number: the Rydberg trajectory model
 > was thought to "cap at MC $\approx0.1$". That was $\mathrm{MC}_{avg}$ (mean
@@ -532,27 +540,31 @@ symmetry-breaking with a ridge-trained readout makes the memory *usable*
 > $\mathrm{MC}_{total}$, whose exact value is $\sim5$–$7$ here.""")
 
 code(r"""SU = json.loads((REPO / 'scripts' / 'rydberg_mc_summary.json').read_text())
-shots = np.array(SU['shots']); rows = SU['rows']
-exrows = {r['mode']: r for r in rows if r['train'] == 'exact'}
-robrows = {r['mode']: r for r in rows if r['train'] == 'robust'}
-print(f"2x2 Rydberg (N=4, bound {SU['bound']}):  exact MC by input-coupling mode")
-for mode in ('global', 'disorder', 'persite'):
-    r = exrows[mode]
-    print(f"  {mode:9s}: exact MC = {r['exact_mc']:.2f}   controllable modes = "
-          f"{r['ctrl_rank']}/{SU['bound']}")
+N6 = json.loads((REPO / 'scripts' / 'rydberg_mc_n6_summary.json').read_text())
+shots = np.array(SU['shots'])
+exrows = {r['mode']: r for r in SU['rows'] if r['train'] == 'exact'}
+robrows = {r['mode']: r for r in SU['rows'] if r['train'] == 'robust'}
+n6rows = {r['mode']: r for r in N6['rows']}
+modes = ['global', 'disorder', 'persite']
+for tag, bnd, rw in [('N=4', SU['bound'], exrows), ('N=6', N6['bound'], n6rows)]:
+    print(f"2x{2 if tag=='N=4' else 3} Rydberg ({tag}, bound {bnd}):")
+    for mo in modes:
+        print(f"  {mo:9s}: exact MC = {rw[mo]['exact_mc']:.2f}   "
+              f"controllable modes = {rw[mo]['ctrl_rank']}/{bnd}")
 
 fig, (axL, axR) = plt.subplots(1, 2, figsize=(11.5, 4.3))
-modes = ['global', 'disorder', 'persite']
-vals = [exrows[mo]['exact_mc'] for mo in modes]
-ranks = [exrows[mo]['ctrl_rank'] for mo in modes]
-bars = axL.bar(modes, vals, color=['C3', 'C0', 'C2'])
-for bar, mo, rk in zip(bars, modes, ranks):
-    axL.text(bar.get_x() + bar.get_width() / 2, bar.get_height() + 0.1,
-             f'{rk} modes', ha='center', fontsize=9)
-axL.axhline(SU['bound'], ls=':', color='k', alpha=0.5, label=f"bound {SU['bound']}")
-axL.set_ylabel(r'exact MC$_\mathrm{total}$'); axL.set_ylim(0, SU['bound'] + 1)
-axL.set_title('Break the symmetric input coupling -> more modes'); axL.legend()
-axL.grid(alpha=0.3, axis='y')
+xp = np.arange(len(modes)); w = 0.38
+for off, tag, rw, col in [(-w/2, f"N=4 (bound {SU['bound']})", exrows, 'C0'),
+                          (+w/2, f"N=6 (bound {N6['bound']})", n6rows, 'C1')]:
+    vals = [rw[mo]['exact_mc'] for mo in modes]
+    bars = axL.bar(xp + off, vals, w, color=col, label=tag)
+    for bar, mo in zip(bars, modes):
+        axL.text(bar.get_x() + bar.get_width()/2, bar.get_height() + 0.1,
+                 f"{rw[mo]['ctrl_rank']}", ha='center', fontsize=8)
+axL.set_xticks(xp); axL.set_xticklabels(modes)
+axL.set_ylabel('exact MC  (number = controllable modes)')
+axL.set_title('Break the symmetric input coupling -> more modes')
+axL.legend(fontsize=8); axL.grid(alpha=0.3, axis='y')
 
 axR.semilogx(shots, exrows['persite']['finite_shot'], 'o--', color='C3',
              label='per-site, exact-trained (fragile)')

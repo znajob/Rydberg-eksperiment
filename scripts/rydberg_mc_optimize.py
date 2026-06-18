@@ -152,8 +152,8 @@ def _ryd_worker(cfg):
 
 def optimize(n=2, m=2, C6=4.0, seeds=(1, 2, 3), maxiter=40, popsize=15,
              lam=1e-8, tau_max=15, washout=100,
-             out_name='rydberg_mc_result.json'):
-    x_seq = np.random.default_rng(0).uniform(-1, 1, 600)
+             out_name='rydberg_mc_result.json', seq_len=600):
+    x_seq = np.random.default_rng(0).uniform(-1, 1, seq_len)
     cfgs = [dict(n=n, m=m, C6=C6, mode=mode, seed=s, maxiter=maxiter,
                  popsize=popsize, lam=lam, tau_max=tau_max, washout=washout,
                  x_seq=x_seq)
@@ -300,6 +300,30 @@ def _fs_curve(r, b, shots, x_seq, lam_eval=1e-6):
     return float(emc), out
 
 
+def n6summary():
+    """Verify the N=6 (2x3) optimum: re-evaluate exact MC on a LONGER sequence,
+    controllability rank, and a finite-shot curve, per coupling mode.
+    Writes scripts/rydberg_mc_n6_summary.json for the notebook."""
+    data = json.loads((REPO / 'scripts' / 'rydberg_mc_n6_result.json').read_text())
+    n, m, C6 = data['n'], data['m'], data['C6']
+    r = RydbergExactMC(n, m, C6=C6)
+    x = np.random.default_rng(1).uniform(-1, 1, 1000)     # longer than the search
+    shots = [1000, 4000, 16000]                           # 64-dim sim: keep light
+    rows = []
+    for mode in ('global', 'disorder', 'persite'):
+        b = data['best'][mode]
+        rank = _ctrl_rank(r, b['theta'], b['omega'], b['tau'],
+                          np.array(b['offsets']), np.array(b['gains']))
+        emc, fs = _fs_curve(r, b, shots, x)
+        rows.append(dict(mode=mode, exact_mc=emc, ctrl_rank=rank, finite_shot=fs))
+        print(f'  {mode:9s}: exact MC={emc:.2f}  controllable modes={rank}/{2**(n*m)-1}'
+              f'  finite-shot={[round(v,2) for v in fs]}')
+    out = REPO / 'scripts' / 'rydberg_mc_n6_summary.json'
+    out.write_text(json.dumps(dict(n=n, m=m, C6=C6, bound=2 ** (n * m) - 1,
+                                   shots=shots, rows=rows), indent=2))
+    print(f'wrote {out}')
+
+
 def summary():
     """Collect the headline numbers (exact MC, controllability rank, finite-shot
     curves) for the notebook into scripts/rydberg_mc_summary.json."""
@@ -340,5 +364,12 @@ if __name__ == '__main__':
                  out_name='rydberg_mc_robust_result.json')
     elif cmd == 'summary':
         summary()
+    elif cmd == 'n6summary':
+        n6summary()
+    elif cmd == 'n6':
+        # full 2x3 (N=6, bound 63) optimization; lean DE (polish dominates) on a
+        # short sequence, verified on a longer one afterwards.
+        optimize(n=2, m=3, C6=4.0, seeds=(1, 2, 3), maxiter=12, popsize=8,
+                 seq_len=300, out_name='rydberg_mc_n6_result.json')
     else:
         optimize(n=2, m=2, C6=4.0)
