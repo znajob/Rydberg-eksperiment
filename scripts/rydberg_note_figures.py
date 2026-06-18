@@ -95,14 +95,47 @@ Fex = _ryd_features(r, b['theta'], b['omega'], b['tau'],
                     np.array(b['offsets']), np.array(b['gains']), u)
 pred, ytrue, nmse_ex = ridge_fit(Fex, y10, WO)
 
-fig, (axC, axD) = plt.subplots(1, 2, figsize=(11, 4.2))
+fig, (axC, axM, axD) = plt.subplots(1, 3, figsize=(15.5, 4.0))
+# (a) one-step (teacher-forced) NARMA-10
 tt = np.arange(len(ytrue))
 axC.plot(tt, ytrue, '-', color='k', lw=2, label='NARMA-10 target')
-axC.plot(tt, pred, '--', color='C3', lw=1.5, label=f'reservoir (NMSE={nmse_ex:.1e})')
+axC.plot(tt, pred, '--', color='C3', lw=1.5, label=f'1-step (NMSE={nmse_ex:.1e})')
 axC.set_xlabel('test step'); axC.set_ylabel('output')
-axC.set_xlim(0, 160); axC.set_title('NARMA-10: reservoir tracks the target')
-axC.legend(); axC.grid(alpha=0.3)
+axC.set_xlim(0, 160); axC.set_title('(a) one-step prediction (teacher-forced)')
+axC.legend(fontsize=8); axC.grid(alpha=0.3)
 
+# (b) fully autonomous (closed-loop) free-running prediction of a signal
+bmc = MC['persite']                       # high-memory config (input range ~[-1,1])
+om, ta = bmc['omega'], bmc['tau']
+offa, ga = np.array(bmc['offsets']), np.array(bmc['gains'])
+Psa = r.rc.rotated_basis(bmc['theta'])
+tt2 = np.arange(2000)
+sg = 0.6 * np.sin(2 * np.pi * tt2 / 9.0) + 0.4 * np.sin(2 * np.pi * tt2 / 14.0)
+sg = sg / np.abs(sg).max()                # quasi-periodic target in [-1,1]
+Ta = np.abs(r.U_all(om, ta, offa, ga, sg) @ Psa.T) ** 2
+Fa = r.rc.features_from_T(Ta)
+Xa = np.column_stack([np.ones(len(Fa)), Fa]); tgt = np.roll(sg, -1)
+ntr_a = 1200
+wa = np.linalg.solve(Xa[WO:ntr_a].T @ Xa[WO:ntr_a] + 1e-7 * np.eye(Xa.shape[1]),
+                     Xa[WO:ntr_a].T @ tgt[WO:ntr_a])
+q = np.full(D, 1.0 / D)
+for k in range(ntr_a):
+    q = Ta[k] @ q
+H = 80; pa = []
+for k in range(H):
+    sh = wa @ np.concatenate([[1.0], r.rc.OBS @ q]); pa.append(sh)
+    Uk = r.U_all(om, ta, offa, ga, np.array([sh]))[0]
+    q = (np.abs(Uk @ Psa.T) ** 2) @ q
+pa = np.array(pa); ta_true = sg[ntr_a:ntr_a + H]
+nrmse_a = np.sqrt(np.mean((pa - ta_true) ** 2) / np.var(ta_true))
+axM.plot(np.arange(H), ta_true, '-', color='k', lw=2, label='target')
+axM.plot(np.arange(H), pa, '--', color='C0', lw=1.5,
+         label=f'autonomous (NRMSE={nrmse_a:.2f})')
+axM.set_xlabel('autonomous step'); axM.set_ylabel('output')
+axM.set_title('(b) fully autonomous (closed-loop)')
+axM.legend(fontsize=8); axM.grid(alpha=0.3)
+
+# (c) finite-shot NARMA-10 NMSE vs shot budget
 shots = [500, 2000, 8000, 32000]
 nmse_fs = []
 for S in shots:
@@ -111,10 +144,11 @@ for S in shots:
 axD.loglog(shots, nmse_fs, 'o-', color='C2', label='finite shots')
 axD.axhline(nmse_ex, ls='--', color='k', alpha=0.6, label=f'exact ({nmse_ex:.0e})')
 axD.set_xlabel('shots $S$ per sequence'); axD.set_ylabel('NARMA-10 test NMSE')
-axD.set_title('Shot budget needed for the nonlinear task')
-axD.legend(); axD.grid(alpha=0.3, which='both')
+axD.set_title('(c) shot budget (nonlinear task)')
+axD.legend(fontsize=8); axD.grid(alpha=0.3, which='both')
 plt.tight_layout(); fig.savefig(FIG / 'narma_experiment.png', dpi=140, bbox_inches='tight')
 print(f'wrote {FIG / "narma_experiment.png"}')
+print(f'autonomous NRMSE over {H} steps = {nrmse_a:.3f}')
 
 # ---- numbers for the expectations table ----
 print('\nNARMA-10 (per-site) NMSE vs shots:',
