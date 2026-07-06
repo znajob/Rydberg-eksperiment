@@ -7,16 +7,27 @@ is in **microseconds**, so the propagator is ``exp(-i H t)`` with no extra 2*pi.
 Distances are in **micrometres**. A frequency quoted in MHz (ordinary) becomes
 an angular rate via :func:`mhz` (multiply by 2*pi).
 
+Species
+-------
+The experiment uses **cesium (133-Cs)** clouds. The van der Waals coefficients
+below are therefore for **Cs** nS_{1/2} states, computed with the Alkali Rydberg
+Calculator (ARC, ``arc.Caesium``, perturbative C6). As a cross-check, ARC
+reproduces the earlier Rb 70S fit (858 GHz*um^6 from Bernien) to 0.6%, so the
+Cs values are on the same footing. Cs nS_{1/2} C6 is negative (attractive); we
+store the **magnitude** here, matching the sign convention used everywhere else
+in the code (H has ``+C6/r^6 * n_i n_j`` and all prior results used C6 > 0).
+
 Sources
 -------
-* Bernien et al., Nature 551, 579 (2017) -- single-atom tweezer arrays,
-  |r> = |70 S_{1/2}>. Hamiltonian (their Eq. 1) is exactly the one simulated
-  here. Reported V/2pi = {24, 414.3, 1536} MHz at a = {5.74, 3.57, 2.87} um,
-  Omega/2pi ~ 2 MHz, blockade radius R_b ~ 9 um, sequence ~1 us.
-* Dudin et al., Nature Physics 8, 790 (2012) -- mesoscopic *cloud* superatom,
-  collective Rabi sqrt(N) Omega with N up to ~800 (sqrt(N) ~ 22), cloud waists
-  ~6-15 um, high-n states (81S-102S), single-atom Omega up to ~5.5 MHz,
-  tau = 1 us, ground-Rydberg coherence <~ 2 us (motional dephasing).
+* Dudin et al., Nature Physics 8, 790 (2012) -- **cesium** mesoscopic *cloud*
+  superatom (the platform modelled here): collective Rabi sqrt(N) Omega with N
+  up to ~800 (sqrt(N) ~ 22), cloud waists ~6-15 um, high-n states (81S-102S),
+  single-atom Omega up to ~5.5 MHz, tau = 1 us, ground-Rydberg coherence <~ 2 us
+  (motional dephasing).
+* Bernien et al., Nature 551, 579 (2017) -- **rubidium** single-atom tweezer
+  arrays, |r> = |70 S_{1/2}>. Used here only for the Hamiltonian form (their
+  Eq. 1 is exactly the one simulated) and as a spacing/Omega reference, NOT for
+  the C6 magnitude (that paper is Rb, not Cs).
 * Honer et al., PRL 107, 093601 (2011) -- superatom theory: H = (Omega_N/2)
   (|W><G| + h.c.), Omega_N = sqrt(N) Omega, N-1 dark states, and a dephasing
   Lindblad model with local jump operators (relevant to the planned
@@ -33,13 +44,17 @@ def mhz(f_mhz):
     return TWO_PI * np.asarray(f_mhz, dtype=float)
 
 
-# van der Waals coefficients C6/2pi in MHz * um^6 for Rb nS_{1/2} states.
-# 70S is fit from the three Bernien (2017) spacing/interaction pairs; the
-# higher-n values follow the n^11 scaling and match the Dudin (2012) regime.
+# |C6|/2pi in MHz * um^6 for CESIUM nS_{1/2} states, from ARC (arc.Caesium,
+# getC6perturbatively; Cs nS C6 is attractive, magnitude stored -- see module
+# docstring). Values scale as (n*)^11 with the Cs S-state quantum defect ~4.05.
+# For comparison, Rb 70S is |C6|/2pi = 8.6e5 MHz*um^6 (~33% larger than Cs 70S).
 C6_OVER_2PI_MHZ_UM6 = {
-    "70S": 8.58e5,    # Bernien 2017 (fit, consistent across 2.87-5.74 um)
-    "81S": 4.4e6,     # ~ (81/70)^11 scaling
-    "100S": 5.6e7,    # ~ (100/70)^11 scaling
+    "60S": 1.016e5,
+    "70S": 6.466e5,
+    "80S": 3.182e6,
+    "81S": 3.688e6,   # Dudin (2012) cesium regime
+    "90S": 1.282e7,
+    "100S": 4.418e7,
 }
 
 
@@ -62,19 +77,27 @@ def collective_rabi(omega, n_atoms):
 # single-excitation blockade limit, so the effective per-site drive is the
 # collective Rabi sqrt(N) * Omega (Dudin 2012, Honer 2011). With N ~ 100-200,
 # sqrt(N) ~ 10-14, so for a single-atom Omega/2pi = 2 MHz the effective
-# superatom drive is Omega_N/2pi ~ 20-28 MHz.
+# superatom drive is Omega_eff/2pi ~ 20-28 MHz.
 N_ATOMS_PER_TRAP = (100, 200)
 
 
-# A feasible, Bernien-like default operating point for the 2x2 grid, expressed
-# in physical units (um, MHz, us). Spacings ~ R_b put the array in the strongly
-# interacting (partially blockaded) regime; tau is chosen so Omega*tau ~ O(1).
+# A feasible cesium operating point for the 2x2 grid, matching the "suggested
+# operating point" of note/qrc_rydberg_note.tex. Cs |81S_{1/2}> with a cloud of
+# ~160 atoms gives a collective drive Omega_eff/2pi = sqrt(160)*2 ~ 25 MHz and a
+# blockade radius R_b ~ 7 um; a square with side a = b ~ 6.8 um ~ R_b then sets
+# the nearest-edge interaction to V/Omega_eff ~ 1.5 (diagonal ~ 0.2). Pass this
+# straight to ``from_physical(**DEFAULT_2x2)`` (``n_atoms`` is accepted by every
+# reservoir class). The fading-memory knob is set separately per class -- reset
+# angle theta ~ 0.4, i.e. ``damp_prob = sin^2(theta/2) ~ 0.04`` (Trajectory
+# reservoir) or the equivalent ``gamma`` (DampedReservoir) -- and is scanned in
+# calibration, so it is intentionally not baked in here.
 DEFAULT_2x2 = dict(
-    state="70S",
-    a_um=8.0,
-    b_um=9.0,
-    omega_mhz=2.0,
-    delta0_mhz=1.0,
-    input_scale_mhz=3.0,   # detuning input swing, comparable to Omega
-    tau_us=0.1,
+    state="81S",
+    a_um=6.8,
+    b_um=6.8,
+    omega_mhz=2.0,          # single-atom Rabi; sqrt(N) enhancement via n_atoms
+    n_atoms=160,            # collective drive Omega_eff = sqrt(160)*Omega ~ 25 MHz
+    delta0_mhz=9.0,         # ~0.35 * Omega_eff
+    input_scale_mhz=5.0,    # ~0.20 * Omega_eff (detuning input swing)
+    tau_us=0.016,           # Omega_eff * tau ~ 2.5 (quench angle)
 )
