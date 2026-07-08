@@ -37,13 +37,16 @@ _DENSE_CACHE_DIM = 512   # cache the per-step unitaries up to this Hilbert dim
 class TrajectoryReservoir:
     def __init__(self, n=2, m=2, a=1.0, b=1.0, C6=1.0, tau=1.0, omega0=1.0,
                  delta0=0.0, input_scale=1.0, damp_prob=0.0, encode="delta",
-                 meas_every=1, damp_mode="flip", sparse=None):
+                 meas_every=1, damp_mode="flip", sparse=None, record="post",
+                 delta_local=None):
         if encode not in ("delta", "omega"):
             raise ValueError("encode must be 'delta' or 'omega'")
         if meas_every < 1:
             raise ValueError("meas_every must be >= 1")
         if damp_mode not in ("flip", "rotate"):
             raise ValueError("damp_mode must be 'flip' or 'rotate'")
+        if record not in ("post", "raw"):
+            raise ValueError("record must be 'post' or 'raw'")
         self.H = RydbergHamiltonian(n, m, a, b, C6, sparse=sparse)
         self.tau = tau
         self.omega0 = omega0
@@ -53,6 +56,9 @@ class TrajectoryReservoir:
         self.encode = encode
         self.meas_every = meas_every
         self.damp_mode = damp_mode
+        self.record = record
+        self.delta_local = (None if delta_local is None
+                            else np.asarray(delta_local, dtype=float))
         self.num_sites = self.H.num_sites
         self.dim = self.H.dim
         self._shifts = np.arange(self.num_sites - 1, -1, -1)
@@ -71,7 +77,8 @@ class TrajectoryReservoir:
     def from_physical(cls, n=2, m=2, a_um=8.0, b_um=9.0, state="70S",
                       omega_mhz=2.0, delta0_mhz=1.0, input_scale_mhz=3.0,
                       tau_us=0.1, n_atoms=None, damp_prob=0.1, encode="delta",
-                      meas_every=1, damp_mode="flip", sparse=None):
+                      meas_every=1, damp_mode="flip", sparse=None, record="post",
+                      delta_local_mhz=None):
         omega = P.mhz(omega_mhz)
         if n_atoms is not None:
             omega = P.collective_rabi(omega, n_atoms)
@@ -79,18 +86,20 @@ class TrajectoryReservoir:
                    omega0=omega, delta0=P.mhz(delta0_mhz),
                    input_scale=P.mhz(input_scale_mhz), damp_prob=damp_prob,
                    encode=encode, meas_every=meas_every, damp_mode=damp_mode,
-                   sparse=sparse)
+                   sparse=sparse, record=record,
+                   delta_local=None if delta_local_mhz is None else P.mhz(delta_local_mhz))
 
     def drive_params(self, u):
+        # Additive in both channels; input_scale is an angular rate (rad/us).
         if self.encode == "delta":
             return self.omega0, self.delta0 + self.input_scale * u
-        return self.omega0 * (1.0 + self.input_scale * u), self.delta0
+        return self.omega0 + self.input_scale * u, self.delta0
 
     def _evolve(self, psi, u, U=None):
         if U is not None:
             return U @ psi
         omega, delta = self.drive_params(u)
-        H = self.H.matrix(omega, delta)
+        H = self.H.matrix(omega, delta, delta_local=self.delta_local)
         if self.H.sparse:
             return evolve_state(psi, H, self.tau)
         return unitary_eigh(H, self.tau) @ psi
@@ -134,14 +143,22 @@ class TrajectoryReservoir:
         ``damp_mode`` selects the post-measurement channel:
 
         * ``'flip'`` (default) -- collapse to the measured basis state, then
-          flip each ``|r>`` to ``|g>`` with probability ``damp_prob``. The
-          recorded occupation is the *post-flip* string (historical
-          behaviour). The next state is a basis state.
+          flip each ``|r>`` to ``|g>`` with probability ``damp_prob``. With
+          ``record='post'`` (historical default) the recorded occupation is
+          the *post-flip* string, which attenuates the recorded signal by
+          ``(1 - damp_prob)`` and adds flip noise; ``record='raw'`` records
+          the actual measurement outcome (what an experiment's click record
+          contains) while leaving the dynamics unchanged. The next state is a
+          basis state either way.
         * ``'rotate'`` -- record the *raw* measured occupation, then prepare
           the coherent product state of :meth:`_rotated_state` for the next
           step. ``damp_prob`` is reused as ``gamma = sin^2(theta/2)`` so the
           injected ``|g>`` population matches the flip; the difference is that
           coherence survives between measurements (faithful to Eq. 6).
+
+        Inputs beyond ``n_meas * meas_every`` are silently dropped (no
+        measurement event would follow them); pass a length divisible by
+        ``meas_every`` to use every input.
         """
         rng = np.random.default_rng() if rng is None else rng
         psi = np.zeros(self.dim, dtype=complex)
@@ -161,8 +178,9 @@ class TrajectoryReservoir:
                 occ[k] = bits                                       # raw measurement
                 psi = self._rotated_state(bits)                     # coherent product state
             else:
+                raw = bits
                 bits = self._classical_damp(bits, rng)              # classical flip
-                occ[k] = bits
+                occ[k] = raw if self.record == "raw" else bits
                 psi[:] = 0.0                                        # collapse / re-prepare
                 psi[int(bits @ (1 << self._shifts))] = 1.0
         return occ
@@ -178,8 +196,9 @@ class TrajectoryReservoir:
         rng = np.random.default_rng() if rng is None else rng
         U_seq = None
         if (not self.H.sparse) and self.dim <= _DENSE_CACHE_DIM:
-            U_seq = [unitary_eigh(self.H.matrix(*self.drive_params(u)), self.tau)
-                     for u in inputs]
+            U_seq = [unitary_eigh(
+                self.H.matrix(*self.drive_params(u), delta_local=self.delta_local),
+                self.tau) for u in inputs]
         n_meas = len(inputs) // self.meas_every
         occ_sum = np.zeros((n_meas, self.num_sites))
         corr_sum = (np.zeros((n_meas, self.num_sites, self.num_sites))

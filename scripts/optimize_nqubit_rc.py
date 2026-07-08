@@ -325,6 +325,26 @@ class StructuredAnsatz:
 # --------------------------------------------------------------------------
 # Optimisation
 # --------------------------------------------------------------------------
+def fresh_mc(rc, params, seeds=(101, 102, 103), length=20000):
+    """Selection-bias-free MC: re-evaluate on freshly seeded input sequences.
+
+    The DE search selects directly on the held-out-tail MC of the single search
+    sequence, so the selected optimum is inflated and can exceed the proven
+    bound 2^N - 1 (e.g. selected 1.06 for N=1, 3.08 for N=2 vs fresh ~1.00 and
+    ~2.97 at this default length). Fresh, longer sequences remove the selection
+    bias and shrink the r^2 estimator's positive small-sample bias (~n_delays /
+    n_test). Returns (mean_total, per_seed_totals, mc_tau_first_seed).
+    """
+    tots, mcs0 = [], None
+    for s in seeds:
+        xf = np.random.default_rng(s).uniform(-1, 1, length)
+        tot, mcs = rc.mc(params, xf)
+        tots.append(float(tot))
+        if mcs0 is None:
+            mcs0 = mcs
+    return float(np.mean(tots)), tots, mcs0
+
+
 def optimize(N, x_seq=None, tau_max=15, washout=100, seed=1, maxiter=150,
              popsize=20, verbose=True):
     rc = ExactRC(N, tau_max=tau_max, washout=washout)
@@ -336,13 +356,22 @@ def optimize(N, x_seq=None, tau_max=15, washout=100, seed=1, maxiter=150,
         rc.neg_mc, bounds, args=(x_seq,), maxiter=maxiter, popsize=popsize,
         tol=1e-8, seed=seed, polish=True, mutation=(0.3, 1.3), recombination=0.85)
     tot, mcs = rc.mc(res.x, x_seq)
+    # ``tot`` is a model-selection value (DE optimized this exact number on this
+    # exact sequence) and may exceed the bound; store the honest fresh-input
+    # re-evaluation alongside it.
+    fresh_mean, fresh_all, fresh_tau = fresh_mc(rc, res.x)
     if verbose:
         bound = 2 ** N - 1
         prof = '  '.join(f'{mcs[k]:.3f}' for k in range(min(8, tau_max + 1)))
-        print(f'N={N}: MC_total = {tot:.4f}  (bound 2^N-1 = {bound}),  '
-              f'{rc.ndim} params, {time.time() - t0:.0f}s, {res.nfev} evals')
+        print(f'N={N}: MC_total = {tot:.4f} (selection-biased; bound 2^N-1 = '
+              f'{bound}),  {rc.ndim} params, {time.time() - t0:.0f}s, '
+              f'{res.nfev} evals')
+        print(f'      fresh-input MC = {fresh_mean:.4f}  (seeds {fresh_all})')
         print(f'      MC_tau[0:8] = {prof}')
     return dict(N=N, params=res.x.tolist(), mc_total=float(tot),
+                selection_biased=True,          # mc_total/mc_tau: see fresh_mc
+                mc_total_fresh=fresh_mean, mc_total_fresh_per_seed=fresh_all,
+                mc_tau_fresh=fresh_tau.tolist(),
                 mc_tau=mcs.tolist(), n_params=rc.ndim, x_seq_len=len(x_seq),
                 tau_max=tau_max, washout=washout)
 
@@ -455,8 +484,12 @@ def run_structured(N, depths, seeds, maxiter, popsize, verify_len=5000):
     # keep only the summary per restart (drop the bulky per-run params arrays;
     # the winning params are stored at the top level via dict(best, ...))
     runs_slim = [{k: v for k, v in r.items() if k != 'params'} for r in runs]
+    # 'mc_total' is the multi-start selection value on the search sequence
+    # (selection-biased); 'mc_total_fresh' (= diagnostics mc_long, fresh seed,
+    # length verify_len) is the honest held-out re-evaluation.
     payload = dict(best, bound=2 ** N - 1, all_runs=runs_slim, diagnostics=diag,
                    x_seq_len=len(x_seq), ansatz='structured',
+                   selection_biased=True, mc_total_fresh=diag['mc_long'],
                    tau_max=15, washout=100)
     _merge_json(f'N{N}', payload)
     return payload

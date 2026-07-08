@@ -30,7 +30,13 @@ def memory_capacity(X, inputs, washout, max_delay, lam=1e-8, train_frac=0.5):
     delay ``tau`` a linear readout is trained to recall ``inputs[t - tau]``, and
     ``MC_tau`` is the squared Pearson correlation between target and prediction
     on a held-out tail. Returns ``(mc_per_delay, total_mc)`` with
-    ``total_mc = sum_tau MC_tau`` (Jaeger's memory capacity).
+    ``total_mc = sum_tau MC_tau`` summed over ``tau = 0 .. max_delay``.
+
+    NOTE: the sum *includes* the delay-0 term (recall of the current input),
+    which Jaeger's memory capacity ``MC = sum_{tau>=1} MC_tau`` excludes.
+    Numbers reported from this function are therefore up to ~1 larger than the
+    strict Jaeger MC; subtract ``mc_per_delay[0]`` (or sum from index 1) when
+    comparing with the literature.
     """
     inputs = np.asarray(inputs, dtype=float)
     n = len(X)

@@ -167,7 +167,19 @@ The classical damping (`damp_prob = gamma`) is the exact trajectory-level
 realisation of the amplitude-damping channel discussed in the paper:
 after measurement, each bit reading $1$ ($\lvert r\rangle$) is flipped to
 $0$ ($\lvert g\rangle$) independently with probability $\gamma$. Averaging
-trajectories reproduces the density-matrix Kraus map.""")
+trajectories reproduces the density-matrix Kraus map.
+
+**Readout convention.** `run_bits` records the **raw measurement
+outcomes** -- the bits *before* the damping flip -- matching
+`TrajectoryReservoir(record='raw')` and Section 8's `run_bits_damped`;
+the flip only determines the re-prepared post-measurement state.
+Recording the post-flip string instead would attenuate every recorded
+occupation by $(1-\gamma)$ and add flip noise: a $\gamma$-dependent
+*readout* distortion, not a property of the reservoir. *Note: cached
+outputs generated before this fix recorded post-damping bits throughout
+Sections 2-7 and must be regenerated; the $\gamma$-sweep of Section 2 is
+affected most (at $\gamma = 0.8$ the recorded occupation signal was
+attenuated to $0.2\times$ its raw value).*""")
 
 code("""class RyTrajVec:
     \"\"\"Trajectory Rydberg reservoir, vectorised across shots.
@@ -199,6 +211,10 @@ code("""class RyTrajVec:
     def run_bits(self, inputs, n_shots, seed=0, U_seq=None, progress=False):
         \"\"\"Run n_shots trajectories, return (n_meas, n_shots, num_sites) int8 bits.
 
+        Records the RAW measurement outcomes (bits *before* the damping flip),
+        matching ``TrajectoryReservoir(record='raw')``; the flip only affects
+        the re-prepared post-measurement state.
+
         Cached ``U_seq`` may be passed to skip the per-step eigendecomposition
         across calls that share the same input sequence.
         \"\"\"
@@ -222,10 +238,10 @@ code("""class RyTrajVec:
             r = rng.random((n_shots, 1))
             idx = (cdf < r).sum(axis=1)        # (n_shots,) basis-state indices
             bits = self._bits_lookup[idx]      # (n_shots, num_sites) in {0,1}
+            bits_all[k] = bits                 # record RAW measurement outcomes
             if self.damp_prob > 0.0:
                 flip = (bits == 1) & (rng.random(bits.shape) < self.damp_prob)
                 bits = np.where(flip, 0, bits).astype(np.int8)
-            bits_all[k] = bits
             new_idx = (bits.astype(np.int64) * (1 << self._shifts)).sum(axis=1)
             psi[:] = 0.0
             psi[np.arange(n_shots), new_idx] = 1.0
@@ -411,7 +427,12 @@ $\approx 0.9$. The Rydberg substrate would need either more sites,
 sub-pulse multiplexing (cf. `notebooks/narma_monzani.ipynb`), or a
 per-site input encoding to bridge that gap. The next sections show
 which tasks the short-horizon reservoir handles well anyway (cf.
-Mackey-Glass) and which it cannot (cf. NARMA-$p$ for $p > 5$).""")
+Mackey-Glass) and which it cannot (cf. NARMA-$p$ for $p > 5$).
+
+*Regeneration note: the cached numbers in this section were produced
+before the raw-readout fix (post-damping bits were recorded, attenuating
+the readout by $1-\gamma$) and must be regenerated; the shape of
+MC$(\gamma)$ and the location of $\gamma^*$ may shift.*""")
 
 # =====================================================================
 # 3. Section B -- NARMA-p NMSE vs p (Fig 4b)
@@ -433,9 +454,15 @@ They sweep $p \in \{2, 3, ..., 15\}$ at fixed $\vartheta^* = 0.8$ and
 report the test NMSE per $p$. We reproduce the same sweep at our
 $\gamma^*$ from Section 2.
 
-We use 80 NARMA samples per $p$ (20 washout + 50 train + 10 test, matching
-their hardware regime in Fig 5b); the longer 200-sample sequence with
-130 train + 50 test is just a constant rescale.""")
+**Split protocol.** We use the paper's 200-sample simulator sequence
+with a 20-step washout, but a **different train/test split**: the next
+110 samples train the readout and the final 70 are the test set (set by
+`TRAIN_FRAC_NARMA` below). The paper's simulator protocol instead
+trains on only 50 samples and tests on the remaining 130 (their
+hardware runs use 80 samples: 20 washout + 10 train + 50 test). Our
+split gives the readout more training data and a shorter test tail
+than theirs, so per-$p$ NMSE values are not one-to-one comparable to
+their Fig 4b.""")
 
 code("""def narma_monzani(u, p, alpha=0.3, beta=0.05, gamma_u=1.5, delta=0.1):
     \"\"\"Ricci/Monzani NARMA-p (their Eq. 16, standard NARMA convention):
@@ -467,10 +494,12 @@ WASHOUT_NARMA = 20
 TRAIN_FRAC_NARMA = (130 - WASHOUT_NARMA) / (T_NARMA - WASHOUT_NARMA)
 P_GRID = [2, 3, 4, 5, 6, 7, 8]
 # Note: paper's coefficients (alpha=0.3, beta=0.05, gamma_u=1.5, delta=0.1) with
-# the linear-in-y recursion (Eq. 16) diverge once alpha + p*beta >= 1, i.e.
-# p >= 14 in principle. For our specific tri-sine input the divergence kicks in
-# already at p ~ 8-10 (the product u_{t-p+1} u_t finds a constructive interference
-# window). We cap p at 8 to keep the target sequence bounded.
+# the linear-in-y recursion (Eq. 16) diverge once alpha + p*beta >= 1, i.e. only
+# for p >= 14. For our tri-sine input the target is bounded through p = 13
+# (verified numerically: max|y| grows smoothly from ~0.18 at p=2 to ~1.7 at
+# p=13; p=14 is marginal and p >= 15 diverges). We cap the sweep at p = 8
+# because the reservoir's short memory horizon (Section 2) leaves no signal
+# beyond p ~ 6 anyway -- not because of any divergence at p ~ 8.
 
 u_narma_raw = narma_u(T_NARMA)        # paper's Eq. 17 input (range ~ +-0.08)
 
@@ -504,21 +533,28 @@ Phi_narma = features_z(bits_narma, order=2)
 print(f'NARMA features: shape {Phi_narma.shape}, built in {time.time() - t0:.1f}s '
       f'(gamma = {GAMMA_BEST:.2f})')
 
-# Sweep p, sweep ridge lambda for each, record best test NMSE.
+# Sweep p; select ridge lambda on a validation tail held out of the TRAINING
+# block (last 20% of it), refit on the full training block, report a single
+# test evaluation. The test set is never touched during selection (same
+# protocol as scripts/verify_santa_fe_transfer.py).
 LAM_GRID_NARMA = [1e-7, 1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 1e-1, 1.0]
 narma_results = []
 for p in tqdm(P_GRID, desc='NARMA-p'):
     y = narma_monzani(u_narma_raw, p)[WASHOUT_NARMA:]
     X = Phi_narma[WASHOUT_NARMA:]
     n_tr = int(len(X) * TRAIN_FRAC_NARMA)
-    best_te = np.inf; best_lam = None
+    n_fit = int(0.8 * n_tr)
+    best_va = np.inf; best_lam = None
     for lam in LAM_GRID_NARMA:
-        w = ridge_fit(X[:n_tr], y[:n_tr], lam=lam)
-        te = nmse(y[n_tr:], predict(X[n_tr:], w))
-        if te < best_te:
-            best_te = te; best_lam = lam
-    narma_results.append((p, best_te, best_lam))
-    print(f'  p = {p:>2d}: test NMSE = {best_te:.4f}  (lam* = {best_lam:.0e})')
+        w = ridge_fit(X[:n_fit], y[:n_fit], lam=lam)
+        va = nmse(y[n_fit:n_tr], predict(X[n_fit:n_tr], w))
+        if va < best_va:
+            best_va = va; best_lam = lam
+    w = ridge_fit(X[:n_tr], y[:n_tr], lam=best_lam)
+    te = nmse(y[n_tr:], predict(X[n_tr:], w))
+    narma_results.append((p, te, best_lam))
+    print(f'  p = {p:>2d}: test NMSE = {te:.4f}  '
+          f'(lam* = {best_lam:.0e}, val NMSE = {best_va:.4f})')
 
 p_arr = np.array([r[0] for r in narma_results])
 nmse_arr = np.array([r[1] for r in narma_results])""")
@@ -543,9 +579,15 @@ memory horizon (Section 2) is short -- the readout cannot see far
 enough back to evaluate $u_{t-p+1} u_t$ once $p$ exceeds $\sim 4$.
 At $p = 2, 3$ the reservoir provides real signal; at $p \ge 6$ NMSE
 is at or above the trivial mean-prediction baseline. The recursion
-itself begins to diverge for $p \gtrsim 8$ with the paper's
-coefficients on our tri-sine input -- a NARMA-Eq.16 instability,
-not a reservoir failure.""")
+itself stays bounded through $p = 13$ with the paper's coefficients
+on our tri-sine input ($\alpha + p\beta < 1$; it diverges only for
+$p \ge 14$), so the sweep cutoff at $p = 8$ reflects the reservoir's
+memory horizon, not a NARMA-Eq.16 instability.
+
+*Regeneration note: the cached NMSE numbers in this section predate
+two fixes -- raw (pre-damping) readout bits and validation-based
+$\lambda$ selection (previously $\lambda$ was tuned on the test set,
+an optimistic bias) -- and must be regenerated.*""")
 
 # =====================================================================
 # 4. Section C -- Mackey-Glass tau=17 (Fig 4c)
@@ -623,15 +665,23 @@ y_tr = y_all[:T_TRAIN_MG]
 X_te = X_all[T_TRAIN_MG: T_TRAIN_MG + T_TEST_MG]
 y_te = y_all[T_TRAIN_MG: T_TRAIN_MG + T_TEST_MG]
 
+# Select lambda on a validation tail held out of the TRAINING block (last
+# 20% of it), refit on the full training block, report a single test eval.
+# The test set is never touched during selection (same protocol as
+# scripts/verify_santa_fe_transfer.py).
 LAM_GRID_MG = [1e-7, 1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 1e-1, 1.0]
-best_te = np.inf; best_w = None; best_lam = None
+n_fit_mg = int(0.8 * len(X_tr))
+best_va = np.inf; best_lam = None
 for lam in LAM_GRID_MG:
-    w = ridge_fit(X_tr, y_tr, lam=lam)
-    te = nmse(y_te, predict(X_te, w))
-    if te < best_te:
-        best_te = te; best_w = w; best_lam = lam
-print(f'Mackey-Glass test NMSE = {best_te:.4f} (lam* = {best_lam:.0e}, '
-      f'gamma = {GAMMA_BEST:.2f}); paper reports 0.378 on simulator.')
+    w = ridge_fit(X_tr[:n_fit_mg], y_tr[:n_fit_mg], lam=lam)
+    va = nmse(y_tr[n_fit_mg:], predict(X_tr[n_fit_mg:], w))
+    if va < best_va:
+        best_va = va; best_lam = lam
+best_w = ridge_fit(X_tr, y_tr, lam=best_lam)
+best_te = nmse(y_te, predict(X_te, best_w))
+print(f'Mackey-Glass test NMSE = {best_te:.4f} (lam* = {best_lam:.0e} '
+      f'selected on validation, gamma = {GAMMA_BEST:.2f}); '
+      f'paper reports 0.378 on simulator.')
 
 pred_te = predict(X_te, best_w)""")
 
@@ -666,7 +716,11 @@ lands an order of magnitude lower despite the smaller memory horizon
 function of current + last value), which is exactly what the
 short-horizon reservoir delivers reliably. The reconstructed
 attractor (right panel) is visually indistinguishable from the
-target.""")
+target.
+
+*Regeneration note: the cached NMSE above predates the raw-readout fix
+and validation-based $\lambda$ selection (previously $\lambda$ was
+tuned on the test set) and must be regenerated.*""")
 
 # =====================================================================
 # 5. Section D -- Observable-order ablation (Fig 3)
@@ -874,10 +928,10 @@ code("""class GateTrajVec:
             prob = np.abs(psi) ** 2; prob /= prob.sum(axis=1, keepdims=True)
             cdf = np.cumsum(prob, axis=1); r = rng.random((n_shots, 1))
             idx = (cdf < r).sum(axis=1); bits = self._bits_lookup[idx]
+            bits_all[k] = bits                 # record RAW measurement outcomes
             if self.damp_prob > 0:
                 flip = (bits == 1) & (rng.random(bits.shape) < self.damp_prob)
                 bits = np.where(flip, 0, bits).astype(np.int8)
-            bits_all[k] = bits
             new_idx = (bits.astype(np.int64) * (1 << self._shifts)).sum(axis=1)
             psi[:] = 0.0; psi[np.arange(n_shots), new_idx] = 1.0
         return bits_all
@@ -1244,14 +1298,14 @@ code("""class PaperExact:
             prob = np.abs(psi) ** 2; prob /= prob.sum(axis=1, keepdims=True)
             cdf = np.cumsum(prob, axis=1); r = rng.random((n_shots, 1))
             idx = (cdf < r).sum(axis=1); bits = self._bits_lookup[idx]
-            if self.damp_prob > 0:
-                flip = (bits == 1) & (rng.random(bits.shape) < self.damp_prob)
-                bits = np.where(flip, 0, bits).astype(np.int8)
-            z = 2.0 * bits.astype(np.float32) - 1.0
+            z = 2.0 * bits.astype(np.float32) - 1.0   # features from RAW outcomes
             Phi[k, 0] = 1.0; col = 1
             for i in singles: Phi[k, col] = z[:, i].mean(); col += 1
             for i, j in pairs: Phi[k, col] = (z[:, i] * z[:, j]).mean(); col += 1
             for i, j, l in triples: Phi[k, col] = (z[:, i] * z[:, j] * z[:, l]).mean(); col += 1
+            if self.damp_prob > 0:
+                flip = (bits == 1) & (rng.random(bits.shape) < self.damp_prob)
+                bits = np.where(flip, 0, bits).astype(np.int8)
             new_idx = (bits.astype(np.int64) * (1 << self._shifts)).sum(axis=1)
             psi[:] = 0.0; psi[np.arange(n_shots), new_idx] = 1.0
         return Phi
@@ -1339,6 +1393,10 @@ and a horizon of $\sim 2$ steps.
 * **The horizon is the wall.** A 7-qubit / 128-state chain that
   re-collapses every step simply cannot hold $\gtrsim 20$ independent
   past inputs; no shot budget or readout order changes that.
+
+*Regeneration note: the cached numbers above were produced before the
+raw-readout fix (features were built from post-damping bits) and must
+be regenerated.*
 
 Within the **classical-flip** trajectory paradigm this is the most
 faithful reproduction of the paper's setup we can run, and it does
@@ -1661,6 +1719,13 @@ md(r"""## 9. Summary
 | NARMA-$p$ sweep at $\gamma^*$ (Fig 4b) | NMSE $\sim 0.05$-$0.5$ for $p \in [2, 15]$ | NMSE $\sim 0.3$-$0.4$ for $p = 2, 3$; signal lost for $p \ge 6$ (flip damping) |
 | Mackey-Glass $\tau=17$ (Fig 4c) | NMSE $= 0.378$ | NMSE $\approx 0.05$ -- **better than paper**, because the task needs $\sim 1$ step of memory |
 | Observable-order ablation (Fig 3) | pair helps for CNOT; triple helps only for Toffoli | pair helps (+58%); triple no further gain $\Rightarrow$ "CNOT-like" regime |
+
+*Regeneration note: the Sections 2-7 numbers quoted in this table were
+cached before two fixes -- (i) readout of raw pre-damping bits (the
+runners previously recorded post-damping bits, attenuating the signal
+by $1-\gamma$) and (ii) validation-based ridge-$\lambda$ selection for
+the NARMA and Mackey-Glass benchmarks (previously tuned on the test
+set) -- and must be regenerated. Section 8 already recorded raw bits.*
 
 **Headline.** The trajectory protocol from Ricci/Monzani transfers to
 a long-range Rydberg array with the input encoding $U(x)$ swapped from

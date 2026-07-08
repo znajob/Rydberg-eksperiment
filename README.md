@@ -38,7 +38,7 @@ Defined and documented in `rydberg_qrc/parameters.py`.
 | Quantity | Value / range | Source |
 |---|---|---|
 | Rydberg state | `\|70 S_1/2>` (and higher n) | Bernien 2017 |
-| `C6 / 2pi` | `8.58e5 MHz um^6` (70S, fit) | Bernien 2017 |
+| `\|C6\| / 2pi` | `6.47e5 MHz um^6` (Cs 70S; `3.69e6` at 81S) | ARC (Rb 70S cross-check: `8.6e5`, Bernien fit) |
 | Single-atom `Omega / 2pi` | `~2 MHz` (up to ~5 MHz) | Bernien 2017 / Dudin 2012 |
 | `Delta / 2pi` | tunable, `~ +/- 20 MHz` | Bernien 2017 |
 | Trap spacing `a, b` | `2.87 - 23 um` (blockade-relevant `3-9 um`) | Bernien 2017 |
@@ -61,17 +61,22 @@ rydberg_qrc/
   evolution.py     unitary propagation (exp(-iHt) and ODE solver)
   observables.py   populations, <n_i n_j>, feature vectors
   reservoir.py     RydbergReservoir: closed dynamics + windowed restart
+                   (probe_last for sparse late multiplexing; delta_local)
   feedback.py      MeasurementFeedbackReservoir: trajectory + (Omega,Delta) feedback
   damped.py        DampedReservoir: density-matrix engine (exact, <= ~3x3)
   trajectory.py    TrajectoryReservoir: state-vector trajectory + classical
-                   damping; sparse Hamiltonian -> scales to 4x4
+                   damping; sparse Hamiltonian -> scales to 4x4; record='raw'
+  weak.py          WeakMeasurementReservoir: partial-retrieval (weak
+                   measurement) trajectory engine -- the hardware-native cycle
+  baselines.py     classical digitizer null + lag register (MANDATORY
+                   comparison for any benchmark; see module docstring)
   channels.py      density-matrix channels (coherent, amplitude damping, dephasing)
   observables.py   populations, <n_i n_j>, feature vectors
   diagnostics.py   level-spacing ratio <r> (Poisson / GOE / GUE)
   tasks.py         NARMA-p benchmark
   train.py         ridge readout, NRMSE, memory capacity, task NMSE
   parameters.py    feasible physical constants (from cite/)
-tests/             pytest suite (35 tests)
+tests/             pytest suite (71 tests)
 examples/          example_2x2.py, example_edge_scan.py
 scripts/           reproduce.py (regenerates all figures)
 ```
@@ -83,7 +88,22 @@ scripts/           reproduce.py (regenerates all figures)
 | `RydbergReservoir` | state vector | large | closed dynamics, windowed memory |
 | `MeasurementFeedbackReservoir` | state vector | large | trajectory + control feedback |
 | `TrajectoryReservoir` | state vector (+ sparse H) | **4x4** | trajectory + classical-flip damping |
+| `WeakMeasurementReservoir` | state vector | dense (2x2) | **hardware-native**: partial retrieval, run continues |
 | `DampedReservoir` | density matrix | ~3x3 | exact ensemble reference |
+
+`WeakMeasurementReservoir` is the recommended experimental cycle: a weak
+global read pulse of strength `eta` (Kraus pair `K0 = diag(1, sqrt(1-eta))`,
+`K1 = sqrt(eta)|g><r|`) records a click and lets the run continue — no
+conditional re-preparation, no site addressing. `eta` is simultaneously the
+readout and the fading-memory knob (the ensemble average is exact per-site
+amplitude damping with `gamma = eta`); `ensemble_reference()` provides the
+exact CPTP validation target. The `flip`/`rotate` resets of
+`TrajectoryReservoir` are idealized reference models: a feasibility analysis
+(retrieval readout maps `|r> -> |g>` regardless of the 6-25%-efficient click
+record; collective-Rabi dephasing at n~81 spoils conditional superposition
+prep) rates them hard/infeasible on this platform. When simulating `flip`,
+use `record='raw'` — recording post-flip bits attenuates the signal by
+`(1-gamma)` and understates the scheme.
 
 The trajectory picture needs only a **state vector**: measurement collapses to a
 configuration and damping is a **classical bit flip** (`|r> -> |g>` with prob
@@ -100,13 +120,16 @@ plot (<r> vs interaction, with symmetry-breaking disorder), and the
 trajectory-vs-density-matrix validation.
 
 **Level statistics scale further than the dynamics** (they need only the static
-spectrum). 2x2/3x3 use full diagonalization; 4x4 (65536 states) uses
-`level_spacing_ratio_chebyshev` -- a Jackson-Chebyshev interior filter that is
-matvec-only (no factorization, no dense 68 GB matrix, ~3 GB working set). It is
-CPU-bound: one 4x4 point is fast on a multicore machine but ~20-35 min with
-single-threaded scipy sparse matvecs (and longer at large C6, where the
-all-excited state stretches the spectrum and raises the polynomial degree). Run
-4x4 separately and overlay via `fig_level_statistics(..., extra_points=...)`.
+spectrum). 2x2/3x3 use full diagonalization. **WARNING:** the 4x4 route via
+`level_spacing_ratio_chebyshev` (Jackson-Chebyshev interior filter) is
+quantitatively **unreliable for spacing statistics**: Ritz errors and spurious
+levels of order the mean spacing pin `<r>` near the GOE value regardless of
+the true statistics — the saved 4x4 points in `notebooks/level_statistics.npz`
+are flat at 0.535-0.548 across the whole C6 range while the exact 2x2/3x3
+curves fall to 0.31-0.38, and should be considered invalid. Recompute 4x4
+points with `level_spacing_ratio_interior` (shift-invert, exact interior
+eigenvalues) where memory permits; the filtered eigenvalues remain fine for
+density-of-states purposes.
 
 ## Usage
 
@@ -151,9 +174,37 @@ infrequently/partially, or use the windowed protocol above.
 
 ```
 pip install -r requirements.txt    # numpy, scipy
-python -m pytest                   # 15 tests
+python -m pytest                   # 71 tests
 python examples/example_2x2.py     # memory profile with feasible parameters
 ```
+
+## Benchmark hygiene (read before quoting numbers)
+
+Lessons from an adversarial audit of this repo's own studies:
+
+1. **Classical null is mandatory.** With free classical post-processing (lag
+   registers, feature products) and a classically known input, a
+   sample-and-hold Bernoulli digitizer (`rydberg_qrc.baselines`) saturates
+   delayed-recall MC and solves NARMA-2 at budgets where every quantum scheme
+   here fails — such benchmarks rank encoder SNR, not reservoir memory.
+   Report the null's score, at the same shot budget and with the same
+   post-processing, next to every reservoir score.
+2. **Select hyperparameters on a validation split**, never on the test tail.
+   The Santa Fe verify/robustness scripts used to select `(k, lambda)` on the
+   test set (optimism ~0.10-0.15 NMSE); they are fixed, and result JSONs
+   generated before the fix are stale.
+3. **`memory_capacity` includes the delay-0 term**; Jaeger's MC starts at
+   delay 1. State the convention when reporting.
+4. **Match the input swing to the drive** (`input_scale`): a [0, 0.2] input on
+   the default scales under-drives the reservoir ~5x and makes NARMA-2
+   shot-noise-blind at any realistic budget.
+5. **Break the square's symmetry** (per-site `delta_local` ladder, or a
+   rectangle): on the symmetric square all four `<n_i>` coincide and the pair
+   correlators collapse to 2 values; a static ladder raises feature rank
+   15 -> 46 of 55 and improves exact NARMA-2 ~17x.
+6. **Probe late, probe sparsely** (`run_windowed(..., probe_last=2..3)`): each
+   in-window probe time is its own destructive sequence set; the last 2-3
+   probes keep 89-96% of MC at 40-60% of the cost.
 
 ## Edges / operating regimes
 

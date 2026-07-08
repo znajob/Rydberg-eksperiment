@@ -58,7 +58,13 @@ class AnalogQRCReservoir:
         other encodings the total quench is ``n_probes * step_tau``.
     n_probes : int, default 4
         Number of probe (measurement) times within the quench. For
-        ``global_pulse`` you may pass ``None`` to probe at every sub-interval.
+        ``global_pulse`` you may pass ``None`` to probe at every sub-interval;
+        probes are placed at the LAST ``n_probes`` sub-intervals (late probes
+        carry the input information; each probe time is a separate destructive
+        sequence set experimentally). If ``n_probes > len(x)`` the effective
+        probe count is ``len(x)``, so the embedding then has
+        ``len(x) * features_per_probe`` entries — compute expected dimensions
+        with ``min(n_probes, window) * features_per_probe``.
     include_correlations : bool, default True
         Include pairwise ``<Z_j Z_k>`` in the embedding (in addition to ``<Z_j>``).
     """
@@ -115,16 +121,25 @@ class AnalogQRCReservoir:
         """Build in physical units (um, MHz, us).
 
         Defaults sit in the universal regime of the paper: at 8 um spacing
-        for the 70S coefficient one has ``V/2pi ~ 3.3 MHz``; choosing
-        ``Omega/2pi`` and ``Delta^max/2pi`` of ~1.5 MHz puts mixing, entangling,
-        and encoding scales all comparable.
+        for the Cs 70S coefficient one has ``V/2pi ~ 2.5 MHz`` (the often-quoted
+        3.3 MHz is the Rb 70S / Bernien value); choosing ``Omega/2pi`` and
+        ``Delta^max/2pi`` of ~1.5 MHz puts mixing, entangling, and encoding
+        scales all comparable.
+
+        For ``encoding='position'`` the input scale is the *dimensionless*
+        modulation coefficient ``lambda`` in ``V0*(1 + lambda*x)`` and is
+        passed through unconverted (``input_scale_mhz`` is then a misnomer
+        kept for signature stability); only the pulse encodings convert
+        MHz -> rad/us.
         """
         omega = P.mhz(omega_mhz)
         if n_atoms is not None:
             omega = P.collective_rabi(omega, n_atoms)
+        input_scale = (input_scale_mhz if encoding == "position"
+                       else P.mhz(input_scale_mhz))
         return cls(n=n, m=m, a=a_um, b=b_um, C6=P.c6_angular(state),
                    omega=omega, delta0=P.mhz(delta0_mhz),
-                   encoding=encoding, input_scale=P.mhz(input_scale_mhz),
+                   encoding=encoding, input_scale=input_scale,
                    step_tau=tau_us, n_probes=n_probes,
                    include_correlations=include_correlations)
 
@@ -199,7 +214,12 @@ class AnalogQRCReservoir:
         if self.n_probes is None or self.n_probes >= d:
             probe_at = set(range(d))
         else:
-            probe_at = set(np.linspace(0, d - 1, self.n_probes).round().astype(int))
+            # Probe the LAST n_probes sub-intervals. A probe after sub-interval
+            # i is independent of every later input, so early probes are wasted
+            # sequences: the old linspace placement with n_probes=1 probed after
+            # the FIRST sub-interval, making the embedding blind to all but
+            # x[0] (exact MC 1.07 vs 2.75 for a final-step probe at equal cost).
+            probe_at = set(range(d - self.n_probes, d))
         psi = self._ground()
         feats = []
         for i, xi in enumerate(x):
@@ -224,9 +244,21 @@ class AnalogQRCReservoir:
             raise ValueError(f"position encoding expects "
                              f"{self.position_feature_dim} features, got {len(x)}")
         # Row NN bonds carry the input modulation; other bonds unchanged.
+        # NOTE (realizability): modulating ONLY the row bonds while holding
+        # column/diagonal bonds fixed corresponds to displacing atoms along
+        # well-separated parallel 1D chains (the paper's geometry). On a square
+        # 2x2 grid the fixed column bonds are as strong as the modulated row
+        # bonds, so this encoding is not realizable there by moving atoms —
+        # use b >> a (well-separated rows) for a physical interpretation.
         factors = dict.fromkeys(self._bond_ops, 1.0)
         for bond, xv in zip(self._row_bonds, x):
-            factors[bond] = 1.0 + self.input_scale * xv
+            f = 1.0 + self.input_scale * xv
+            if f <= 0.0:
+                raise ValueError(
+                    f"position encoding: 1 + lambda*x must stay positive "
+                    f"(got {f:.3g} for bond {bond}; lambda={self.input_scale}, "
+                    f"x={xv}) — V would vanish or turn attractive")
+            factors[bond] = f
         H_int = 0 * self.H._H_int                  # zero of the right type / dim
         for bond, op in self._bond_ops.items():
             H_int = H_int + factors[bond] * self.H.V[bond[0], bond[1]] * op

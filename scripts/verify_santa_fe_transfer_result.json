@@ -3,54 +3,54 @@
     {
       "seed": 0,
       "slice_start": 1000,
-      "best_k": 8,
+      "best_k": 48,
       "best_lam": 1.0,
-      "train_nmse": 0.594688948027998,
-      "test_nmse": 0.6553069695025038
+      "train_nmse": 0.34423062259856574,
+      "test_nmse": 0.8007138776218516
     },
     {
       "seed": 1,
       "slice_start": 1000,
-      "best_k": 24,
-      "best_lam": 1.0,
-      "train_nmse": 0.4851466578514668,
-      "test_nmse": 0.6676336894936549
+      "best_k": 8,
+      "best_lam": 0.1,
+      "train_nmse": 0.43684470512724255,
+      "test_nmse": 0.7522501526072982
     },
     {
       "seed": 2,
       "slice_start": 1000,
-      "best_k": 8,
-      "best_lam": 0.1,
-      "train_nmse": 0.5488283556646922,
-      "test_nmse": 0.4948811089497655
+      "best_k": 32,
+      "best_lam": 1.0,
+      "train_nmse": 0.4521269317616937,
+      "test_nmse": 0.754222328835363
     },
     {
       "seed": 0,
       "slice_start": 3000,
-      "best_k": 24,
+      "best_k": 48,
       "best_lam": 1.0,
-      "train_nmse": 0.484946530344052,
-      "test_nmse": 0.5897999992279697
+      "train_nmse": 0.3897546158707662,
+      "test_nmse": 0.6807801708203074
     },
     {
       "seed": 1,
       "slice_start": 3000,
-      "best_k": 12,
+      "best_k": 48,
       "best_lam": 1.0,
-      "train_nmse": 0.5546656439300502,
-      "test_nmse": 0.6861908789269617
+      "train_nmse": 0.33243562485021044,
+      "test_nmse": 0.868643703394612
     },
     {
       "seed": 2,
       "slice_start": 3000,
-      "best_k": 8,
+      "best_k": 48,
       "best_lam": 1.0,
-      "train_nmse": 0.6038386730557049,
-      "test_nmse": 0.6503357333313539
+      "train_nmse": 0.3783104643855475,
+      "test_nmse": 0.8029572034276493
     }
   ],
-  "median_test_nmse": 0.6528213514169288,
-  "min_test_nmse": 0.4948811089497655,
-  "max_test_nmse": 0.6861908789269617,
+  "median_test_nmse": 0.7774681032286073,
+  "min_test_nmse": 0.6807801708203074,
+  "max_test_nmse": 0.868643703394612,
   "stable": false
 }

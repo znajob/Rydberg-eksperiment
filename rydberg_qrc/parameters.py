@@ -11,19 +11,26 @@ Species
 -------
 The experiment uses **cesium (133-Cs)** clouds. The van der Waals coefficients
 below are therefore for **Cs** nS_{1/2} states, computed with the Alkali Rydberg
-Calculator (ARC, ``arc.Caesium``, perturbative C6). As a cross-check, ARC
-reproduces the earlier Rb 70S fit (858 GHz*um^6 from Bernien) to 0.6%, so the
-Cs values are on the same footing. Cs nS_{1/2} C6 is negative (attractive); we
-store the **magnitude** here, matching the sign convention used everywhere else
-in the code (H has ``+C6/r^6 * n_i n_j`` and all prior results used C6 > 0).
+Calculator (ARC, perturbative C6). **Sign convention:** ARC's
+``getC6perturbatively`` defines the pair shift as ``V = -C6_ARC / R^6`` and
+returns *negative* values for the alkali nS states tabulated here, i.e. the
+physical interaction is **repulsive** (blockade). Cross-check: ARC gives
+-862.7 GHz*um^6 for Rb 70S, whose interaction is known repulsive and was fit
+as +858 GHz*um^6 by Bernien 2017 (0.6% agreement in magnitude). The Cs nS
+states below are repulsive in exactly the same way, so the code's
+``H = ... + C6/r^6 * n_i n_j`` with the positive magnitudes stored here is
+physically correct as-is — no detuning sign flip is needed for the real
+experiment. (An earlier version of this docstring wrongly called Cs nS
+"attractive" by misreading ARC's sign convention.)
 
 Sources
 -------
-* Dudin et al., Nature Physics 8, 790 (2012) -- **cesium** mesoscopic *cloud*
-  superatom (the platform modelled here): collective Rabi sqrt(N) Omega with N
-  up to ~800 (sqrt(N) ~ 22), cloud waists ~6-15 um, high-n states (81S-102S),
-  single-atom Omega up to ~5.5 MHz, tau = 1 us, ground-Rydberg coherence <~ 2 us
-  (motional dephasing).
+* Dudin et al., Nature Physics 8, 790 (2012) -- **rubidium-87** mesoscopic
+  *cloud* superatom (81S-102S), the closest demonstrated platform to the Cs
+  cloud experiment modelled here: collective Rabi sqrt(N) Omega with N up to
+  ~800 (sqrt(N) ~ 22), cloud waists ~6-15 um, single-atom Omega up to
+  ~5.5 MHz, tau = 1 us, ground-Rydberg coherence <~ 2 us (motional
+  dephasing), readout by retrieval of the excitation as a photon.
 * Bernien et al., Nature 551, 579 (2017) -- **rubidium** single-atom tweezer
   arrays, |r> = |70 S_{1/2}>. Used here only for the Hamiltonian form (their
   Eq. 1 is exactly the one simulated) and as a spacing/Omega reference, NOT for
@@ -45,8 +52,9 @@ def mhz(f_mhz):
 
 
 # |C6|/2pi in MHz * um^6 for CESIUM nS_{1/2} states, from ARC (arc.Caesium,
-# getC6perturbatively; Cs nS C6 is attractive, magnitude stored -- see module
-# docstring). Values scale as (n*)^11 with the Cs S-state quantum defect ~4.05.
+# getC6perturbatively). The interaction is REPULSIVE; ARC returns negative
+# numbers only because its convention is V = -C6_ARC/R^6 -- see module
+# docstring. Values scale as (n*)^11 with the Cs S-state quantum defect ~4.05.
 # For comparison, Rb 70S is |C6|/2pi = 8.6e5 MHz*um^6 (~33% larger than Cs 70S).
 C6_OVER_2PI_MHZ_UM6 = {
     "60S": 1.016e5,
@@ -91,6 +99,18 @@ N_ATOMS_PER_TRAP = (100, 200)
 # angle theta ~ 0.4, i.e. ``damp_prob = sin^2(theta/2) ~ 0.04`` (Trajectory
 # reservoir) or the equivalent ``gamma`` (DampedReservoir) -- and is scanned in
 # calibration, so it is intentionally not baked in here.
+#
+# SELF-CONSISTENCY CAVEAT (superatom model validity). The two-level-superatom
+# picture with a point-dipole V = C6/r^6 between sites requires the cloud
+# radius to be small compared with BOTH the blockade radius R_b (~7 um; single
+# excitation per cloud) and the trap spacing a (=6.8 um; otherwise the
+# inter-cloud r^-6 average is strongly inhomogeneously broadened and the
+# point-dipole V is not a single number). Dudin-2012-style cloud waists of
+# 6-15 um violate this at a = 6.8 um: the model as parameterized needs clouds
+# of ~1 um scale, or a larger spacing with a higher-n state (R_b and the
+# allowed spacing grow with n). Treat DEFAULT_2x2 as the *dimensionless-ratio*
+# target (V_edge/Omega_eff ~ 1.5, Omega_eff*tau ~ 2.5), not a literal claim
+# that 6-15 um clouds behave as point superatoms at 6.8 um spacing.
 DEFAULT_2x2 = dict(
     state="81S",
     a_um=6.8,

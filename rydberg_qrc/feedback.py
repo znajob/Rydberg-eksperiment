@@ -61,11 +61,14 @@ class MeasurementFeedbackReservoir:
         return self.H.dim
 
     def drive(self, signal, u):
-        """Drive parameters for a feedback ``signal`` (scalar) and input ``u``."""
+        """Drive parameters for a feedback ``signal`` (scalar) and input ``u``.
+
+        Additive in both channels; ``input_scale`` is an angular rate (rad/us).
+        """
         fb = self.feedback_gain * signal
         if self.encode == "delta":
             return self.omega0, self.delta0 + self.input_scale * u + fb
-        return self.omega0 * (1.0 + self.input_scale * u) + fb, self.delta0
+        return self.omega0 + self.input_scale * u + fb, self.delta0
 
     def _unitary(self, signal, u):
         omega, delta = self.drive(signal, u)
@@ -76,9 +79,12 @@ class MeasurementFeedbackReservoir:
 
         Column ``c'`` is the outcome distribution when the previous measured
         configuration was ``c'`` (which sets the feedback signal, and -- for
-        ``restart='collapse'`` -- the initial state). Without feedback this is
-        ``|U|**2`` and is doubly stochastic; with feedback it stays column
-        stochastic but generally not doubly stochastic.
+        ``restart='collapse'`` -- the initial state). Without feedback and with
+        ``restart='collapse'`` this is ``|U|**2``, which is doubly stochastic
+        (fixed point = uniform). With ``restart='ground'`` every column equals
+        ``|U e_0|**2`` -- rank one and column stochastic but *not* doubly
+        stochastic; the chain reaches that distribution in a single step. With
+        feedback the matrix stays column stochastic but generally neither.
         """
         D = self.dim
         signals = self._occ.mean(axis=1)

@@ -315,7 +315,7 @@ experimental protocol.
 | Atoms | $^{133}$Cs (single isotope) | This setup |
 | Rydberg state | $\lvert nS_{1/2}\rangle$ or $\lvert nD\rangle$, $n\!\sim\!70$–$80$ | $R_b$ a few µm, lifetime tens of µs |
 | Atoms per trap | $N\!=\!100$–$200$ ($\sqrt N \approx 10$–$14$) | Superatom limit, collective Rabi $\sqrt N\,\Omega$ |
-| Geometry | rectangle $a\!=\!6$ µm, $b\!=\!8$ µm | Both sides $\lesssim R_b$; rectangle gives a useful coupling graph |
+| Geometry | rectangle $a\!=\!6$ µm, $b\!=\!8$ µm | Spacings straddle $R_b\!\approx\!5.5$ µm at these settings ($a\!\approx\!1.1R_b$, $b\!\approx\!1.5R_b$; see the printout below) — interactions strong but not frozen, and the rectangle gives three distinct couplings |
 | Single-atom Rabi | $\Omega/2\pi = 2$ MHz $\Rightarrow$ $\Omega_N/2\pi \approx 24$ MHz | Standard two-photon, well within Bernien-era reach |
 | Detuning bias | $\Delta_0/2\pi = 1$ MHz | Near-resonant, breaks symmetry |
 | Input scale | $\Delta_\text{in}/2\pi = \pm 3$ MHz (additive in $\Delta$) | $\sim\Omega_N$, gives input-dependent rotations |
@@ -324,17 +324,20 @@ experimental protocol.
 | Readout | site-resolved fluorescence | Counts $\hat N^r_i$ per trap, per shot |
 | Shots / sequence | $S\!\sim\!10^3$ | Resolves $\langle n_i\rangle$ to $\sim 1/\sqrt S$ |
 
-*Note on $C_6$.* The code currently uses the Rb 70S coefficient fit from
-Bernien 2017 (`parameters.py`); for Cs at comparable $n$ this is the right
-**order of magnitude** but the absolute number should be replaced with the
-Cs value (e.g. from ARC) when calibrating against the actual apparatus. The
-dimensionless ratios $V\tau$, $\Omega\tau$, $V/\Omega$ — which set the
-reservoir regime — are controlled by your choice of $a,b,\tau$.""")
+*Note on $C_6$.* `parameters.py` carries the **Cs** $nS_{1/2}$ coefficients
+computed with ARC (`getC6perturbatively`). ARC's convention is
+$V = -C_{6,\mathrm{ARC}}/R^6$ and it returns negative values for these
+states, i.e. the physical interaction is **repulsive** (blockade) — see the
+`parameters.py` docstring for the full sign discussion. No substitution is
+needed when calibrating against the apparatus; for scale, the Rb 70S value
+(Bernien 2017 fit) is ~33% larger than Cs 70S. The dimensionless ratios
+$V\tau$, $\Omega\tau$, $V/\Omega$ — which set the reservoir regime — are
+controlled by your choice of $a,b,\tau$.""")
 
 code("""exp = dict(
     n=2, m=2,
     a_um=6.0, b_um=8.0,
-    state='70S',                 # see note above (Cs C6 to be plugged in later)
+    state='70S',                 # Cs 70S, ARC C6 (repulsive; see parameters.py)
     omega_mhz=2.0,
     delta0_mhz=1.0,
     input_scale_mhz=3.0,

@@ -66,7 +66,21 @@ The Kornjača "analog QRC" (see `santa_fe_global_pulse.ipynb`) resets the
 state between windows. Here the state is reset between *runs* only:
 inside one run the measurement collapse (every $M$ inputs) is the
 fading-memory mechanism — closed-system unitary evolution has no fading
-memory by itself, which is the point of the Monzani/Ricci scheme.""")
+memory by itself, which is the point of the Monzani/Ricci scheme.
+
+> **Protocol realism (read first).** Steps 2–3 assume a *non-destructive*
+> projective readout: the trajectory continues from the measured bitstring.
+> The cloud-superatom hardware has no such readout — the native measurement
+> is photon **retrieval**, which maps $|r\rangle \to |g\rangle$ whether or
+> not a photon is detected, and conditional re-preparation of the measured
+> bitstring mid-sequence is rated infeasible. Everything below is therefore
+> an **idealized reference protocol**. The hardware-native counterpart is
+> *partial retrieval* (weak measurement — `rydberg_qrc/weak.py`,
+> `WeakMeasurementReservoir`), whose click/no-click backaction plays the
+> role of the collapse-plus-damping step simulated here. The sequence and
+> shot accounting (Sections 3, 7, 8) counts idealized measure-and-continue
+> events and should be read in that light, not as an achievable
+> experimental budget.""")
 
 code("""import os, sys, time
 from pathlib import Path
@@ -261,7 +275,20 @@ reservoir instantiations (each a full `run_mean` pass over the slice,
 ≈ 10 s at `N_s=1000`); the inner $(k, \lambda)$ ridge sweep is
 essentially free. The grids are deliberately denser near the previous
 optimum at $(K=6,\,\gamma=0.60,\,k=2,\,\lambda=10^{-4})$ to locate the
-basin precisely. Total wall ≈ 22 min — a `tqdm` bar tracks progress live.""")
+basin precisely. Total wall ≈ 22 min — a `tqdm` bar tracks progress live.
+
+> **Selection bias in the "global best".** The headline number below is
+> the minimum over all $10\times13\times11\times8 = 11{,}440$
+> $(K,\gamma,k,\lambda)$ configurations, each scored on the *same* small
+> test tail. The minimum of many noisy test scores is optimistically
+> biased: on reduced reruns with a proper train/validation/test split, the
+> validation-selected winner scored $\approx 1.2$–$1.5\times$ worse on a
+> final held-out tail than the min-on-test number reported here. Read it
+> (and every cached "test NMSE" derived from this sweep — the heat-maps
+> and the Section-8 Pareto points) as an in-search selection result, not
+> an unbiased test claim. An unbiased protocol would rank configurations
+> on a separate validation split and score the single winner once on the
+> test tail.""")
 
 code("""def windowed(Phi, k):
     \"\"\"Stack rows t-k+1..t of Phi into rows of the regressor.\"\"\"
@@ -330,8 +357,10 @@ DAMP_BEST = float(gamma_grid[ig_star])
 K_BEST    = int(k_grid[ik_star])
 LAM       = float(lam_grid[ilam_star])
 NMSE_BEST = float(best_per_cell[iM_star, ig_star])
-print(f'\\nGLOBAL BEST:  M = {M_BEST}, gamma = {DAMP_BEST:.2f}, '
-      f'k = {K_BEST}, lambda = {LAM:.1e},  test NMSE = {NMSE_BEST:.4f}')""")
+print(f'\\nGLOBAL BEST (in-search minimum over the 11,440-config grid on the '
+      f'shared test tail;\\nselection-biased -- see the note above, not an '
+      f'unbiased test claim):\\n  M = {M_BEST}, gamma = {DAMP_BEST:.2f}, '
+      f'k = {K_BEST}, lambda = {LAM:.1e},  test-tail NMSE = {NMSE_BEST:.4f}')""")
 
 code("""# Heat-map A: best test NMSE over (K, gamma), with each cell annotated.
 fig, ax = plt.subplots(figsize=(8, 4.4))
@@ -456,7 +485,14 @@ the atom-measurement cost is $N_s \times (T/M) \times n_{\text{sites}}$
 configs are more budget-efficient. Reusing the Section-5 sweep data
 (every $(M, \gamma)$ at $N_s=N_S$) together with the Section-7 sweep
 (every $N_s$ at the global best $M^*, \gamma^*$) gives a clear
-NMSE-vs-cost picture. The Pareto front is the lower envelope.""")
+NMSE-vs-cost picture. The Pareto front is the lower envelope.
+
+Two caveats carry over: each point inherits the Section-5 selection bias
+(it is a per-cell $(k,\lambda)$-minimum on the shared test tail, so the
+front is optimistic in absolute terms), and the "atom-measurement" cost
+counts idealized non-destructive measure-and-continue events (see the
+protocol-realism banner in Section 0) — the hardware-native
+partial-retrieval realization has a different, less favourable budget.""")
 
 code("""# Reuse cached results from Sections 5 and 7. No reservoir re-runs here.
 pts = []  # (atom_meas, nmse, label, source)
@@ -619,7 +655,18 @@ driving input is the model's own previous prediction, not the truth.
 
 This is the same closed-loop test as Section 9 of the global-pulse
 notebook (and like there, it goes beyond what the paper or the QuEra
-tutorial report — both stop at teacher-forced).""")
+tutorial report — both stop at teacher-forced).
+
+> **Causality caveat.** The fed-back input is computed from the
+> *ensemble-averaged* feature vector: a single $\hat u$, obtained from the
+> mean over all $N_s$ live trajectories, is applied as a common drive to
+> every trajectory. On hardware the shots are executed sequentially, so
+> that ensemble mean does not exist while any individual shot is running —
+> the loop as simulated is non-causal at the shot level. A physical closed
+> loop would need per-shot feedback (each trajectory driven by its own
+> measurement record) or exact expectation estimates obtained by other
+> means. Treat this section as an idealized (mean-field) reference
+> demonstration, kept for comparison with the global-pulse notebook.""")
 
 code("""# Step-by-step driver for `NS_AUTO` parallel trajectories at meas_every = M.
 # `u_block` is an array of M micro-inputs; we apply U(u) for each in sequence,

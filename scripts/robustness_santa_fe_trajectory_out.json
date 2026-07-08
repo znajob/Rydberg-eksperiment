@@ -1,0 +1,80 @@
+{
+  "trials": [
+    {
+      "seed": 0,
+      "slice_start": 1000,
+      "best_k": 16,
+      "best_lam": 0.01,
+      "val_nmse": 0.5909661402878303,
+      "train_nmse": 0.43126511499389103,
+      "test_nmse": 0.7151899765502326,
+      "embed_wall_s": 16.13703417778015,
+      "n_features": 11,
+      "wall_s": 16.224276542663574
+    },
+    {
+      "seed": 1,
+      "slice_start": 1000,
+      "best_k": 8,
+      "best_lam": 0.1,
+      "val_nmse": 0.8236813546428383,
+      "train_nmse": 0.7562974827472428,
+      "test_nmse": 0.7385400588132294,
+      "embed_wall_s": 8.82506799697876,
+      "n_features": 11,
+      "wall_s": 8.894993782043457
+    },
+    {
+      "seed": 2,
+      "slice_start": 1000,
+      "best_k": 8,
+      "best_lam": 0.01,
+      "val_nmse": 0.6596139118089097,
+      "train_nmse": 0.503127501852732,
+      "test_nmse": 0.6669123114298128,
+      "embed_wall_s": 8.526796817779541,
+      "n_features": 11,
+      "wall_s": 8.61893367767334
+    },
+    {
+      "seed": 0,
+      "slice_start": 3000,
+      "best_k": 48,
+      "best_lam": 0.1,
+      "val_nmse": 0.6889304219597289,
+      "train_nmse": 0.4102852795325995,
+      "test_nmse": 0.802707255130555,
+      "embed_wall_s": 8.694151878356934,
+      "n_features": 11,
+      "wall_s": 8.77608847618103
+    },
+    {
+      "seed": 1,
+      "slice_start": 3000,
+      "best_k": 48,
+      "best_lam": 0.1,
+      "val_nmse": 0.8626537765316313,
+      "train_nmse": 0.3878813060431335,
+      "test_nmse": 0.9149056099683459,
+      "embed_wall_s": 9.069368839263916,
+      "n_features": 11,
+      "wall_s": 9.18454909324646
+    },
+    {
+      "seed": 2,
+      "slice_start": 3000,
+      "best_k": 48,
+      "best_lam": 0.1,
+      "val_nmse": 0.7980488185588692,
+      "train_nmse": 0.37915389852174636,
+      "test_nmse": 1.0913623911843484,
+      "embed_wall_s": 8.634491682052612,
+      "n_features": 11,
+      "wall_s": 8.733973026275635
+    }
+  ],
+  "median_test_nmse": 0.7706236569718922,
+  "min_test_nmse": 0.6669123114298128,
+  "max_test_nmse": 1.0913623911843484,
+  "stable": false
+}

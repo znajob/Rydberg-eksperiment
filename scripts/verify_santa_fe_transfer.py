@@ -12,7 +12,16 @@ n_shots=1000.
 Trials: cross product of {seeds 0,1,2} x {slice_start 1000, 3000},
 each slice length 1600.
 
-For each trial: sweep (k, lambda), pick lowest test NMSE.
+For each trial: sweep (k, lambda) on a VALIDATION split held out of the
+training block, refit the selected model on the full training block, and
+report a single evaluation on the untouched test tail.
+
+NOTE: an earlier version of this script selected (k, lambda) by minimizing
+the TEST NMSE and reported that minimum -- an optimistic bias of ~0.10-0.15
+NMSE (honest selection gives ~0.75-0.80 where the leaky protocol reported
+~0.65). Any verify_santa_fe_transfer_result.json generated before this fix
+carries that bias and must be regenerated.
+
 Aggregate: median/min/max test NMSE; stable iff (max - min) < 0.15.
 """
 
@@ -167,27 +176,39 @@ def run_trial(series, seed, slice_start,
     k_grid = [2, 4, 8, 12, 16, 24, 32, 48]
     lam_grid = [1e-6, 1e-4, 1e-3, 1e-2, 1e-1, 1.0]
 
-    best = dict(te=np.inf, tr=np.nan, k=None, lam=None)
+    # Select (k, lambda) on a validation tail held out of the TRAINING block
+    # (last 20% of it); the test tail is never touched during selection.
+    best = dict(va=np.inf, k=None, lam=None)
     for k in k_grid:
         X = windowed(PHI[:-1], k)
         y = macro_targets(seg, k, n_meas, res.meas_every)
         if len(X) < 50:
             continue
         ntr = int(train_frac * len(X))
+        nfit = int(0.8 * ntr)
         for lam in lam_grid:
-            w = ridge_fit(X[:ntr], y[:ntr], lam=lam)
-            te = nmse(y[ntr:], predict(X[ntr:], w))
-            if te < best['te']:
-                tr = nmse(y[:ntr], predict(X[:ntr], w))
-                best = dict(te=te, tr=tr, k=int(k), lam=float(lam))
+            w = ridge_fit(X[:nfit], y[:nfit], lam=lam)
+            va = nmse(y[nfit:ntr], predict(X[nfit:ntr], w))
+            if va < best['va']:
+                best = dict(va=va, k=int(k), lam=float(lam))
+
+    # Refit the selected model on the full training block; single test eval.
+    k, lam = best['k'], best['lam']
+    X = windowed(PHI[:-1], k)
+    y = macro_targets(seg, k, n_meas, res.meas_every)
+    ntr = int(train_frac * len(X))
+    w = ridge_fit(X[:ntr], y[:ntr], lam=lam)
+    tr = nmse(y[:ntr], predict(X[:ntr], w))
+    te = nmse(y[ntr:], predict(X[ntr:], w))
 
     return dict(
         seed=int(seed),
         slice_start=int(slice_start),
-        best_k=best['k'],
-        best_lam=best['lam'],
-        train_nmse=float(best['tr']),
-        test_nmse=float(best['te']),
+        best_k=k,
+        best_lam=lam,
+        val_nmse=float(best['va']),
+        train_nmse=float(tr),
+        test_nmse=float(te),
         wall_embed_s=t_emb,
     )
 

@@ -30,3 +30,7 @@ cite/
 # Generated figures (reproducible via scripts/reproduce.py)
 figures/
 
+
+# Audit scratch / working files
+scratch/
+probe_out.txt

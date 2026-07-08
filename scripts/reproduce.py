@@ -7,7 +7,9 @@ Generates, into ``--out`` (default ``figures/``):
                           interaction C6) -- the order/chaos "edges".
   level_statistics.png    level-spacing ratio <r> vs interaction strength for
                           each grid (with symmetry-breaking disorder), against
-                          the Poisson and GOE references.
+                          the Poisson and GOE references. The 4x4 markers are
+                          precomputed Chebyshev-filter points now known to be
+                          biased (see below) -- do not use them as evidence.
   trajectory_validation.png  state-vector trajectory average vs the exact
                           density-matrix ensemble (classical-flip damping check).
 
@@ -17,12 +19,16 @@ Usage:
   python scripts/reproduce.py --what edges --grid 3x3 --steps 600   # slower
 
 Engine notes: the edge scans use the exact density-matrix DampedReservoir,
-feasible to ~3x3 (9 sites). Level statistics use the full spectrum at 2x2/3x3
-and an interior shift-invert block at 4x4 (one sparse factorization, no dense
-68 GB matrix). The state-vector TrajectoryReservoir scales to 4x4 for trajectory
-sampling; see the note.
-
-  python scripts/reproduce.py --what levelstats --grids 2x2,3x3,4x4  # 4x4 is slow
+feasible to ~3x3 (9 sites). Level statistics use the full spectrum at 2x2/3x3.
+The 4x4 overlay points were precomputed with the Chebyshev interior filter
+(level_spacing_ratio_chebyshev), which is now known to be biased toward the GOE
+value by Ritz/filter errors of order the mean level spacing -- it emits a
+UserWarning at runtime (see rydberg_qrc/diagnostics.py) -- so the 4x4 markers
+here, and the 4x4 points saved in notebooks/level_statistics.npz, should be
+considered invalid. Passing 4x4 in --grids does NOT recompute them: 4x4 is
+ignored and the precomputed markers are always overlaid (labelled as biased).
+The state-vector TrajectoryReservoir scales to 4x4 for trajectory sampling; see
+the note.
 """
 
 import argparse
@@ -46,9 +52,14 @@ from rydberg_qrc.train import memory_capacity, task_nmse
 
 
 # Precomputed 4x4 bulk level-spacing ratio (Chebyshev interior filter, with
-# symmetry-breaking disorder, seed 0). Each point is ~18 min single-threaded, so
-# we store the results and overlay them rather than recompute. Reproduce with:
-#   level_curve(4, 4, [0.5, 2.0, 20.0])   # on a multicore machine
+# symmetry-breaking disorder, seed 0; each point ~18 min single-threaded, hence
+# stored rather than recomputed). KNOWN BIASED, kept only so the historical
+# overlay stays reproducible: the filter's Ritz/edge errors are of order the
+# mean level spacing, pinning <r> near the GOE value 0.536 regardless of the
+# true statistics (these points sit flat at 0.535-0.548 while the exact 2x2/3x3
+# curves fall to ~0.31-0.38) -- level_spacing_ratio_chebyshev warns at runtime;
+# see rydberg_qrc/diagnostics.py. For a valid 4x4 point use
+# level_spacing_ratio_interior (shift-invert) where memory permits.
 PRECOMPUTED_4x4 = ([0.5, 2.0, 20.0], [0.548, 0.535, 0.547])
 
 
@@ -105,7 +116,10 @@ def level_curve(n, m, C6_values, disorder=0.5, omega=1.0, delta=0.5,
     realizations for statistics); large grids (>8192 states, e.g. 4x4) use the
     Chebyshev-filtered interior block, which is matvec-only (no factorization,
     no dense matrix) and needs one realization since a single spectrum already
-    supplies thousands of levels.
+    supplies thousands of levels. WARNING: the Chebyshev <r> estimate is biased
+    toward the GOE value (level_spacing_ratio_chebyshev warns at runtime; see
+    rydberg_qrc/diagnostics.py) -- the large-grid branch is retained for
+    reproducibility of the old overlay only, not for new results.
     """
     dim = 2 ** (n * m)
     use_interior = dim > 8192
@@ -177,7 +191,11 @@ def main():
     p.add_argument("--what", default="all",
                    choices=["all", "edges", "levelstats", "trajectory"])
     p.add_argument("--grid", default="2x2", help="grid for edge scans, e.g. 3x3")
-    p.add_argument("--grids", default="2x2,3x3", help="grids for level statistics")
+    p.add_argument("--grids", default="2x2,3x3",
+                   help="grids to recompute for level statistics; '4x4' is "
+                        "ignored (never recomputed) -- the biased precomputed "
+                        "Chebyshev 4x4 markers are always overlaid instead "
+                        "(see module docstring)")
     p.add_argument("--steps", type=int, default=800, help="input length for edges")
     p.add_argument("--out", default="figures")
     args = p.parse_args()
@@ -186,10 +204,11 @@ def main():
     if args.what in ("all", "edges"):
         fig_edges(parse_grid(args.grid), args.out, args.steps)
     if args.what in ("all", "levelstats"):
-        # Recompute the small-grid curves; overlay the precomputed 4x4 bulk points.
+        # Recompute the small-grid curves; overlay the precomputed 4x4 Chebyshev
+        # points, which are known biased toward GOE (see PRECOMPUTED_4x4).
         grids = [parse_grid(g) for g in args.grids.split(",") if g != "4x4"]
         fig_level_statistics(grids, args.out,
-                             extra_points={"4x4 (Chebyshev, bulk)": PRECOMPUTED_4x4})
+                             extra_points={"4x4 (Chebyshev, biased)": PRECOMPUTED_4x4})
     if args.what in ("all", "trajectory"):
         fig_trajectory_validation(args.out)
 

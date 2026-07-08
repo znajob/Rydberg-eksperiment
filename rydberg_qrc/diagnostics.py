@@ -109,6 +109,19 @@ def interior_eigvals_chebyshev(H, n_levels=300, center=None, degree=None,
     applied to a block of random vectors; a Rayleigh-Ritz step then yields the
     eigenvalues in the window. The window is sized from the (Gaussian) bulk
     density of states to capture about ``n_levels`` central eigenvalues.
+
+    .. warning::
+       **Not reliable for level-SPACING statistics.** The Rayleigh-Ritz values
+       carry residual errors, and the softened filter edges admit spurious
+       levels, both of order the mean level spacing — exactly the scale the
+       ``<r>`` statistic probes. In practice this pins ``<r>`` near the GOE
+       value regardless of the true statistics (the saved 4x4 points in
+       ``notebooks/level_statistics.npz`` are flat at 0.535-0.548 across the
+       whole C6 range while the exact 2x2/3x3 curves fall to 0.31-0.38, and
+       should be considered invalid). Use the filtered eigenvalues for density
+       -of-states purposes only; for ``<r>`` at large grids use
+       :func:`level_spacing_ratio_interior` (shift-invert, exact interior
+       eigenvalues) where memory permits.
     """
     from scipy.sparse.linalg import eigsh
 
@@ -162,5 +175,18 @@ def interior_eigvals_chebyshev(H, n_levels=300, center=None, degree=None,
 
 
 def level_spacing_ratio_chebyshev(H, n_levels=300, tol=1e-9, **kw):
-    """``<r>`` from interior eigenvalues found by the Chebyshev filter."""
+    """``<r>`` from interior eigenvalues found by the Chebyshev filter.
+
+    .. warning::
+       Quantitatively unreliable — see :func:`interior_eigvals_chebyshev`:
+       Ritz errors and spurious levels of order the mean spacing bias ``<r>``
+       toward the GOE value 0.536 irrespective of the true statistics. Kept
+       for backward compatibility; do not use for new results.
+    """
+    import warnings
+    warnings.warn(
+        "level_spacing_ratio_chebyshev is biased toward the GOE value by "
+        "filter/Ritz errors of order the mean level spacing; use "
+        "level_spacing_ratio_interior (shift-invert) instead",
+        UserWarning, stacklevel=2)
     return _r_from_levels(interior_eigvals_chebyshev(H, n_levels=n_levels, **kw), tol)

@@ -51,7 +51,7 @@ def apply_local_kraus(rho, kraus2, site, num_sites):
     on the reshaped density tensor in ``O(dim**2)`` rather than ``O(dim**3)``.
     """
     D = rho.shape[0]
-    t = rho.reshape((2,) * num_sites + (2,) * num_sites)
+    t = np.asarray(rho, dtype=complex).reshape((2,) * num_sites + (2,) * num_sites)
     row, col = site, num_sites + site
     out = np.zeros_like(t)
     for K in kraus2:
@@ -80,7 +80,12 @@ def dephasing_mask(num_sites, measured_sites=None):
     occ = config_occupations(num_sites)
     if measured_sites is None:
         measured_sites = range(num_sites)
-    sub = occ[:, list(measured_sites)]
+    measured_sites = list(measured_sites)
+    for s in measured_sites:
+        if not 0 <= s < num_sites:
+            raise IndexError(
+                f"measured site {s} out of range for {num_sites} sites")
+    sub = occ[:, measured_sites]
     if sub.shape[1] == 0:
         return np.ones((len(occ), len(occ)), dtype=bool)
     return (sub[:, None, :] == sub[None, :, :]).all(axis=-1)

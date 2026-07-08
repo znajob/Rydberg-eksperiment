@@ -93,6 +93,9 @@ u = narma_input(800); y10 = narma(u, 10)
 b = NAR['10_persite']
 Fex = _ryd_features(r, b['theta'], b['omega'], b['tau'],
                     np.array(b['offsets']), np.array(b['gains']), u)
+# NB: ``b`` was model-selected on this same fixed input, so nmse_ex is an
+# idealized ceiling, not generalization (see the note and rydberg_mc_optimize
+# ._fresh_narma_nmse: fresh random inputs give NMSE ~ 0.46).
 pred, ytrue, nmse_ex = ridge_fit(Fex, y10, WO)
 
 fig, (axC, axM, axD) = plt.subplots(1, 3, figsize=(15.5, 4.0))
@@ -137,12 +140,19 @@ axM.legend(fontsize=8); axM.grid(alpha=0.3)
 
 # (c) finite-shot NARMA-10 NMSE vs shot budget
 shots = [500, 2000, 8000, 32000]
+LAM_FS = 1e-5                             # ridge used for the finite-shot fits
 nmse_fs = []
 for S in shots:
     Fmc = traj_features(b, u, S)
-    nmse_fs.append(ridge_fit(Fmc, y10, WO, lam=1e-5)[2])
+    nmse_fs.append(ridge_fit(Fmc, y10, WO, lam=LAM_FS)[2])
+# The exact reference line must use the SAME ridge as the finite-shot points:
+# the S->inf asymptote of the finite-shot curve is the exact NMSE at LAM_FS,
+# which is ~8x above the lam=1e-6 value nmse_ex used in panel (a); plotting
+# the 1e-6 line here would misleadingly suggest the curve never converges.
+nmse_ex_fs = ridge_fit(Fex, y10, WO, lam=LAM_FS)[2]
 axD.loglog(shots, nmse_fs, 'o-', color='C2', label='finite shots')
-axD.axhline(nmse_ex, ls='--', color='k', alpha=0.6, label=f'exact ({nmse_ex:.0e})')
+axD.axhline(nmse_ex_fs, ls='--', color='k', alpha=0.6,
+            label=f'exact, same ridge ({nmse_ex_fs:.0e})')
 axD.set_xlabel('shots $S$ per sequence'); axD.set_ylabel('NARMA-10 test NMSE')
 axD.set_title('(c) shot budget (nonlinear task)')
 axD.legend(fontsize=8); axD.grid(alpha=0.3, which='both')
@@ -152,5 +162,7 @@ print(f'autonomous NRMSE over {H} steps = {nrmse_a:.3f}')
 
 # ---- numbers for the expectations table ----
 print('\nNARMA-10 (per-site) NMSE vs shots:',
-      {S: round(v, 4) for S, v in zip(shots, nmse_fs)}, ' exact', round(nmse_ex, 5))
+      {S: round(v, 4) for S, v in zip(shots, nmse_fs)},
+      f' exact(lam={LAM_FS:.0e})', round(nmse_ex_fs, 5),
+      ' exact(lam=1e-06)', round(nmse_ex, 5))
 print('MC persite regime: theta=%.2f omega=%.2f tau=%.2f' % (b['theta'], b['omega'], b['tau']))

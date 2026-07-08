@@ -14,9 +14,18 @@ naive ``TrajectoryReservoir`` gives test NMSE ~ 1.0 on all NARMA-p tasks at
 2. **Full Pauli-Z correlators**: 1 + 4 + 6 + 4 + 1 = 16 features per
    measurement (the entire Z-basis), up from 11.
 
-With these we reach NARMA2 ~ 0.58, NARMA5 ~ 0.86 at 4 sites -- still well
-above Monzani's 4-qubit ~ 0.3, but with the correct qualitative shape:
-U-shape vs gamma, NARMA2 < NARMA3 < NARMA5.
+With these we get test NMSE well below 1 for NARMA2/3 at 4 sites -- still
+well above Monzani's 7-qubit results (NARMA5 ~ 0.135 at gamma ~ 0.03,
+Fig. 5; ~0.12-0.15 with only 4 of the 7 qubits measured, Fig. 4; the
+paper has no 4-qubit-register benchmark), but with the correct
+qualitative shape: U-shape vs gamma, NARMA2 < NARMA3 < NARMA5.
+
+NOTE (selection protocol): lambda and gamma are selected on a validation
+split (last 20% of the training block), refit on the full training block,
+single test evaluation -- same pattern as scripts/verify_santa_fe_transfer.py.
+An earlier version selected both on the test set and reported the selected
+test score (optimistic bias); narma_monzani.ipynb outputs and
+figures/narma_monzani/*.png generated before this fix must be regenerated.
 
 Run with:  python3 notebooks/_build_narma_monzani.py
 """
@@ -70,11 +79,13 @@ echo. We fix this without changing the *primitive* by:
    on the 4 sites (Z, ZZ, ZZZ, ZZZZ), plus a bias — 16 features per
    measurement instead of the 11 (bias + Z + ZZ) used elsewhere.
 
-This restores predictive signal. The reproduction is **partial**:
-our best NMSE on NARMA5 at 2×2 is ~0.86 vs Monzani's ~0.3 at 4 qubits.
-The remaining gap is structural — a generic shallow analog dynamics
-can't fully match a deep digital ansatz. The notebook documents
-where we land and why.""")
+This restores predictive signal. The reproduction is **partial**: our
+NARMA5 NMSE at 2×2 stays near 1 at the paper-matched sample sizes vs
+Monzani's ~0.135 on their 7-qubit register (Fig. 5; ~0.12–0.15 with
+only 4 of the 7 qubits measured, Fig. 4 — the paper has no
+4-qubit-register benchmark). The remaining gap is structural — a
+generic shallow analog dynamics can't fully match a deep digital
+ansatz. The notebook documents where we land and why.""")
 
 code("""import os, sys, time
 from pathlib import Path
@@ -101,9 +112,13 @@ def nmse(y, yp):
     return float(np.mean((y - yp) ** 2) / np.var(y))
 
 def narma_monzani(u, p, alpha=0.4, beta=0.1, delta=0.1):
-    \"\"\"Monzani NARMA-p (paper text):
+    \"\"\"NARMA-p target with the standard Atiya-Parlos-style input product
+    (same input term as rydberg_qrc.tasks.narma):
        y_t = alpha y_{t-1} + beta * sum_{l=1..p} y_{t-l} + u_{t-p+1} * u_t + delta
-    Bounded for alpha + p*beta < 1 (p <= 5 with the paper's coefficients).\"\"\"
+    NOTE: this is NOT verbatim the paper's printed equation, which has a bare
+    linear input term u_{t-p+1} (no u_t product); we keep the standard
+    product form and the paper's (alpha, beta, delta) = (0.4, 0.1, 0.1).
+    Bounded for alpha + p*beta < 1 (p <= 5 with these coefficients).\"\"\"
     u = np.asarray(u, dtype=float)
     n = len(u); y = np.zeros(n)
     for t in range(1, n):
@@ -131,8 +146,11 @@ def full_correlator_features(bits):
 md(r"""## 1. NARMA-$p$ inputs and targets
 
 Standard NARMA convention: $u_t$ drawn uniformly from $[0,\;0.5]$.
-The Monzani coefficients $(\alpha,\beta,\gamma_u,\delta) = (0.4,\,0.1,\,1.0,\,0.1)$
-keep the recursion bounded for $p\leq 5$.""")
+The recursion uses Monzani's coefficients
+$(\alpha,\beta,\delta) = (0.4,\,0.1,\,0.1)$ but the standard
+Atiya–Parlos-style input product $u_{t-p+1}\,u_t$ (unit coefficient),
+whereas the paper's printed equation has a bare linear $u_{t-p+1}$
+term. The recursion stays bounded for $p\leq 5$.""")
 
 code("""rng_in = np.random.default_rng(0)
 # Match Monzani's apparent sample count from Fig. 5: ~140 train + ~60 test
@@ -224,7 +242,12 @@ The probe in the working notes found $K=32$, $\tau=3.0$ to be a robust
 operating point. We pre-compute the feature matrix once and train a
 separate ridge readout for each NARMA order. NARMA evaluation uses **no
 sliding window** (the reservoir is supposed to carry the memory
-itself); we apply a short washout to skip the cold-start transient.""")
+itself); we apply a short washout to skip the cold-start transient.
+
+Model selection is honest: $\lambda$ is chosen on a **validation split**
+(the last 20% of the training block), the readout is refit on the full
+training block, and the test tail is used for a single final
+evaluation (same protocol as `scripts/verify_santa_fe_transfer.py`).""")
 
 code("""K_PULSES  = 32
 TAU       = 3.0
@@ -236,17 +259,24 @@ TRAIN_FRAC = 0.7
 LAM_GRID  = [1e-6, 1e-4, 1e-3, 1e-2, 1e-1, 1.0]
 
 def best_ridge_nmse(Phi, y):
+    \"\"\"Select lambda on a validation tail (last 20% of the training block),
+    refit on the full training block, single evaluation on the test tail.
+    Returns (lam, nm_va, nm_tr, nm_te).\"\"\"
     X  = Phi[WASHOUT:]
     yt = y[WASHOUT:]
-    ntr = int(TRAIN_FRAC * len(X))
-    best = (None, np.inf, np.inf)
+    ntr  = int(TRAIN_FRAC * len(X))
+    nfit = int(0.8 * ntr)
+    best = (None, np.inf)
     for lam in LAM_GRID:
-        w = ridge_fit(X[:ntr], yt[:ntr], lam=lam)
-        nm_tr = nmse(yt[:ntr], predict(X[:ntr], w))
-        nm_te = nmse(yt[ntr:], predict(X[ntr:], w))
-        if nm_te < best[2]:
-            best = (lam, nm_tr, nm_te)
-    return best
+        w = ridge_fit(X[:nfit], yt[:nfit], lam=lam)
+        nm_va = nmse(yt[nfit:ntr], predict(X[nfit:ntr], w))
+        if nm_va < best[1]:
+            best = (lam, nm_va)
+    lam, nm_va = best
+    w = ridge_fit(X[:ntr], yt[:ntr], lam=lam)
+    nm_tr = nmse(yt[:ntr], predict(X[:ntr], w))
+    nm_te = nmse(yt[ntr:], predict(X[ntr:], w))
+    return lam, nm_va, nm_tr, nm_te
 
 t0 = time.time()
 res0 = MultiplexedTraj(K=K_PULSES, tau=TAU, damp_prob=DAMP_PROB, seed=ANCHOR_SD)
@@ -254,29 +284,36 @@ Phi0 = res0.run_mean(u, n_shots=N_S, seed=0)
 print(f'Phi shape = {Phi0.shape}  (4 sites -> 16 features)    wall = {time.time() - t0:.1f}s')
 print()
 for p in PS:
-    lam, nm_tr, nm_te = best_ridge_nmse(Phi0, targets[p])
-    print(f'NARMA{p}:  best lambda = {lam:.1e},  train NMSE = {nm_tr:.4f},  '
-          f'test NMSE = {nm_te:.4f}')""")
+    lam, nm_va, nm_tr, nm_te = best_ridge_nmse(Phi0, targets[p])
+    print(f'NARMA{p}:  lambda = {lam:.1e} (val-selected),  train NMSE = {nm_tr:.4f},  '
+          f'val NMSE = {nm_va:.4f},  test NMSE = {nm_te:.4f}')""")
 
 # ----------------------------- 4. gamma sweep (Fig. 3 analog) --------------
 md(r"""## 4. NMSE vs damping $\gamma$ (Monzani Fig. 3 analog)
 
 The headline reproduction. We sweep $\gamma\in[0,\;0.15]$ at fixed
-$K, \tau$, anchor seed, and report the best-$\lambda$ ridge test NMSE
-for each NARMA order. The expected shape (Monzani Fig. 3): each curve
-**U-shaped with a minimum at intermediate $\gamma$**, NARMA-$p$ curves
-ordered NARMA2 < NARMA3 < NARMA5.
+$K, \tau$, anchor seed. Per $(\gamma, p)$: $\lambda$ is selected on the
+validation split, the readout refit on the full training block, and the
+test NMSE evaluated once; the per-task "best $\gamma$" is likewise
+selected on validation NMSE. The expected shape (Monzani Fig. 3): each
+curve **U-shaped with a minimum at intermediate $\gamma$**, NARMA-$p$
+curves ordered NARMA2 < NARMA3 < NARMA5.
 
-Reference values to compare against:
+Reference values to compare against (the paper's register is 7 qubits
+throughout — there is *no* 4-qubit-register benchmark in it):
 
 * Monzani 7-qubit at $\gamma\sim 0.03$: NARMA2 ~ 0.012, NARMA5 ~ 0.135 (Fig. 5)
-* Monzani **4-qubit** at $\gamma\sim 0.03$: NARMA5 ~ 0.30 (Fig. 4)
+* Monzani Fig. 4 varies the number of **measured** qubits (2–7) on the
+  same 7-qubit register; with 4 of 7 measured, NARMA5 at
+  $\gamma\sim 0.03$ is ~0.12–0.15.
 
-We're at 2×2 = 4 sites here, so the 4-qubit number is the head-to-head.""")
+We're at 2×2 = 4 sites here, so there is no exact head-to-head — the
+7-qubit numbers above are the (favorable-to-Monzani) reference.""")
 
 code("""gammas = np.array([0.00, 0.01, 0.02, 0.03, 0.05, 0.07, 0.10, 0.13, 0.15])
 
 nmse_grid = {p: np.full(len(gammas), np.nan) for p in PS}
+val_grid  = {p: np.full(len(gammas), np.nan) for p in PS}
 lam_grid  = {p: np.full(len(gammas), np.nan) for p in PS}
 
 for j, g in enumerate(gammas):
@@ -284,8 +321,9 @@ for j, g in enumerate(gammas):
     res_j = MultiplexedTraj(K=K_PULSES, tau=TAU, damp_prob=g, seed=ANCHOR_SD)
     Phi_j = res_j.run_mean(u, n_shots=N_S, seed=0)
     for p in PS:
-        lam, _, te = best_ridge_nmse(Phi_j, targets[p])
+        lam, va, _, te = best_ridge_nmse(Phi_j, targets[p])
         nmse_grid[p][j] = te
+        val_grid[p][j]  = va
         lam_grid[p][j]  = lam
     print(f'gamma = {g:5.3f}   wall = {time.time() - t0:5.1f}s   '
           f'NMSE: ' + '  '.join(f'p={p}:{nmse_grid[p][j]:.3f}' for p in PS))""")
@@ -293,13 +331,14 @@ for j, g in enumerate(gammas):
 code("""fig, ax = plt.subplots(figsize=(8.5, 4.2))
 colors = {2: 'C0', 3: 'C2', 5: 'C3'}
 for p in PS:
-    j_min = int(np.nanargmin(nmse_grid[p]))
+    j_min = int(np.nanargmin(val_grid[p]))   # gamma selected on validation NMSE
     ax.plot(gammas, nmse_grid[p], 'o-', color=colors[p], lw=1.6,
-            label=f'NARMA{p}  (best at γ={gammas[j_min]:.2f}: '
-                  f'{nmse_grid[p][j_min]:.3f})')
-# Monzani 4-qubit reference (their Fig. 4, NARMA5 at gamma~0.03)
-ax.axhline(0.30, ls=':', color='gray', alpha=0.7,
-           label='Monzani 4-qubit, NARMA5 (γ≈0.03): ~0.30')
+            label=f'NARMA{p}  (val-selected γ={gammas[j_min]:.2f}: '
+                  f'test {nmse_grid[p][j_min]:.3f})')
+# Monzani reference: 7-qubit register, NARMA5 ~ 0.135 at gamma = 0.03 (Fig. 5);
+# measuring only 4 of the 7 qubits leaves it ~0.12-0.15 (Fig. 4).
+ax.axhline(0.135, ls=':', color='gray', alpha=0.7,
+           label='Monzani 7-qubit, NARMA5 (γ≈0.03): ~0.135')
 ax.set_xlabel(r'amplitude damping $\gamma$ (= damp_prob)')
 ax.set_ylabel('test NMSE'); ax.set_ylim(0, 1.1)
 ax.set_title(f'NARMA-p, 2×2 multiplexed trajectory QRC,  K={K_PULSES}, τ={TAU}, N_s={N_S}')
@@ -308,20 +347,20 @@ plt.tight_layout(); save_fig('02_nmse_vs_gamma'); plt.show()
 
 print()
 for p in PS:
-    j = int(np.nanargmin(nmse_grid[p]))
-    print(f'NARMA{p}: best NMSE = {nmse_grid[p][j]:.4f} at gamma = {gammas[j]:.3f}, '
-          f'lambda = {lam_grid[p][j]:.1e}')""")
+    j = int(np.nanargmin(val_grid[p]))
+    print(f'NARMA{p}: test NMSE = {nmse_grid[p][j]:.4f} at val-selected gamma = '
+          f'{gammas[j]:.3f}, lambda = {lam_grid[p][j]:.1e}')""")
 
 # ----------------------------- 5. Prediction plots -------------------------
-md(r"""## 5. Predictions vs ground truth at the best $\gamma$ per task
+md(r"""## 5. Predictions vs ground truth at the selected $\gamma$ per task
 
 Monzani Fig. 5 shows time-domain overlays of prediction vs target for
 NARMA2 and NARMA5 at $\gamma=0.03$. We do the same with each task's
-best-$\gamma$ from the sweep above.""")
+validation-selected $\gamma$ from the sweep above.""")
 
 code("""fig, axes = plt.subplots(len(PS), 1, figsize=(10, 2.4 * len(PS)), sharex=True)
 for ax, p in zip(axes, PS):
-    j  = int(np.nanargmin(nmse_grid[p]))
+    j  = int(np.nanargmin(val_grid[p]))   # gamma selected on validation NMSE
     g  = gammas[j]
     res_p = MultiplexedTraj(K=K_PULSES, tau=TAU, damp_prob=g, seed=ANCHOR_SD)
     Phi_p = res_p.run_mean(u, n_shots=N_S, seed=0)
@@ -352,25 +391,30 @@ directly from their Fig. 5 axis range) and $N_s = 10^4$ shots
 earlier exploratory value). Single anchor seed, single random NARMA
 input realization.
 
+> **Protocol note.** $\lambda$ and $\gamma$ are selected on a
+> validation split (last 20% of the training block), refit on the full
+> training block, single test evaluation. An earlier version of this
+> notebook selected both on the test set and reported the selected
+> test score — an optimistic bias — so any outputs or figures cached
+> before this fix (e.g. "NARMA2 ~ 0.33, NARMA3 ~ 0.44") are
+> not comparable and must be regenerated by re-executing the notebook.
+
 * The qualitative claim is reproduced: **NMSE has a clear minimum at
   intermediate $\gamma$**, and **NARMA2 < NARMA3** in test NMSE.
   Without any damping ($\gamma = 0$) the protocol sits in the
   doubly-stochastic relaxation regime and NMSE is around 1.
-* **NARMA2 NMSE ~ 0.33** (best at $\gamma\approx 0.07$). Monzani's
-  4-qubit number isn't broken out separately in their Fig. 4 (which
-  focuses on NARMA5), but extrapolating from their NARMA2 7-qubit
-  result (~0.012) the 4-qubit value is plausibly $\sim 0.05$–$0.1$ —
-  so we're ~3–6× above their floor at matched sample sizes.
-* **NARMA3 NMSE ~ 0.44** — similar gap as NARMA2.
-* **NARMA5 NMSE ~ 1.0**, *does not* drop below 1. This is the
+* **NARMA2 and NARMA3** reach test NMSE well below 1 at intermediate
+  $\gamma$ (see the sweep printout above for the current numbers).
+  Monzani's 7-qubit NARMA2 is ~0.012 (Fig. 5), so we remain well above
+  their floor at matched sample sizes.
+* **NARMA5 NMSE ~ 1**, *does not* drop below 1. This is the
   high-memory task and the 140-sample training set is simply too small
   for our 16-feature ridge to fit the order-5 recursion reliably
   (Monzani averages 15 trials in Fig. 3, which would smooth a curve
-  like ours into something better behaved at p=5). With the longer
-  $T = 1200$ series we used in the earlier exploratory commit, NARMA5
-  reached ~0.86 — that earlier run had more *training* data but more
-  shot noise.
-* The remaining gap to Monzani's 4-qubit numbers is structural: their
+  like ours into something better behaved at p=5). The longer
+  $T = 1200$ series of the earlier exploratory commit did better on
+  NARMA5, but its score was test-selected and is not comparable.
+* The remaining gap to Monzani's numbers is structural: their
   per-step transformation is a deep parametric circuit (many
   input-coupled gates per step), ours is a multiplexed stack of $K$
   single-parameter Rydberg quenches. The 16-dim Hilbert space at 2×2

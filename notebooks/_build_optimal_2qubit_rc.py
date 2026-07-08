@@ -122,10 +122,18 @@ FIG_DIR.mkdir(parents=True, exist_ok=True)
 def save_fig(name): plt.savefig(FIG_DIR / f'{name}.png', dpi=140, bbox_inches='tight')
 
 # cached optima from scripts/optimize_nqubit_rc.py
+# NOTE: the cached 'mc_total' is the optimizer's own objective, evaluated on
+# the SAME 700-step sequence it was optimized on. It is selection-inflated and
+# can exceed the provable 2^N-1 bound (which no true MC can). The primary,
+# held-out numbers are re-evaluations on fresh sequences: computed in Section 2
+# for N=1,2 and cached as diagnostics['mc_long'] (8000-step) for N=3,4.
 RES = json.loads((REPO / 'scripts' / 'optimal_nqubit_rc_result.json').read_text())
 for k, v in RES.items():
-    print(f"{k}: MC_total = {v['mc_total']:.4f}  (bound {2**v['N']-1}),  "
-          f"MC_tau[0:4] = {[round(x,3) for x in v['mc_tau'][:4]]}")""")
+    mc_long = v.get('diagnostics', {}).get('mc_long')
+    extra = ('' if mc_long is None
+             else f'   held-out long-seq MC = {mc_long:.4f}')
+    print(f"{k}: in-search MC_total = {v['mc_total']:.4f} "
+          f"(selection-inflated; bound {2**v['N']-1}){extra}")""")
 
 # =====================================================================
 md(r"""## 2. Single qubit — fully analytic, $\mathrm{MC}=1$
@@ -148,21 +156,29 @@ $$\mathrm{MC}_\mathrm{total}=\sum_\tau\frac{h_\tau^2}{\sum_k h_k^2}=1,
 single unit of memory across delays. The numerics below confirm $\approx 1$.""")
 
 code(r"""rng = np.random.default_rng(0)
-x_seq = rng.uniform(-1, 1, 700)
+x_seq = rng.uniform(-1, 1, 700)   # the optimizer's own sequence (in-search only)
+x_val = np.random.default_rng(7).uniform(-1, 1, 8000)   # fresh held-out sequence
 
-def profile(N, params):
+def profile(N, params, seq):
     rc = ExactRC(N, tau_max=RES[f'N{N}']['tau_max'], washout=RES[f'N{N}']['washout'])
     U_of_x, theta = rc._general_U(np.array(params))
-    F = rc.features(U_of_x, theta, x_seq)
-    mcs, tot = memory_capacity(F[rc.washout:], x_seq, washout=rc.washout,
+    F = rc.features(U_of_x, theta, seq)
+    mcs, tot = memory_capacity(F[rc.washout:], seq, washout=rc.washout,
                                max_delay=rc.tau_max, lam=1e-8, train_frac=0.5)
     return np.array(mcs), tot
 
-mc1, tot1 = profile(1, RES['N1']['params'])
-mc2, tot2 = profile(2, RES['N2']['params'])
-print(f'N=1 optimum: MC_total = {tot1:.4f}   MC_tau = {np.round(mc1[:5],3)}')
-print(f'N=2 optimum: MC_total = {tot2:.4f}   MC_tau = {np.round(mc2[:6],3)}')
-print('(small excess over the integer bound is finite-sample bias of squared correlation)')""")
+# PRIMARY numbers: held-out re-evaluation on the fresh sequence.
+mc1, tot1 = profile(1, RES['N1']['params'], x_val)
+mc2, tot2 = profile(2, RES['N2']['params'], x_val)
+# In-search values on the optimization sequence, for comparison only.
+_, tot1_in = profile(1, RES['N1']['params'], x_seq)
+_, tot2_in = profile(2, RES['N2']['params'], x_seq)
+print(f'N=1 optimum: held-out MC = {tot1:.4f}   MC_tau = {np.round(mc1[:5],3)}')
+print(f'N=2 optimum: held-out MC = {tot2:.4f}   MC_tau = {np.round(mc2[:6],3)}')
+print(f'(in-search values on the optimization sequence itself: {tot1_in:.3f} and '
+      f'{tot2_in:.3f} -- above the provable bounds 1 and 3. The excess is '
+      f'selection plus finite-sample bias of the squared correlation, not real '
+      f'capacity; the held-out numbers above sit at/below the bound.)')""")
 
 # =====================================================================
 md(r"""## 3. Two qubits — $\mathrm{MC}=3$, a 3-step memory
@@ -290,16 +306,20 @@ the conditional rotation, repeat, pure states only — reproduces the exact
 Z-correlator features as $1/\sqrt{\text{shots}}$; (iii) the linearised
 input-driven map has 7 controllable modes.""")
 
-code(r"""rec3 = RES['N3']
+code(r"""# MC_tau profiles are evaluated on x_seq (the optimization sequence): fine for
+# the profile SHAPE, but the totals there are selection-inflated. The PRIMARY
+# totals are the held-out long-sequence diagnostics ('mc_long', 8000 steps).
+rec3 = RES['N3']
 sa3 = StructuredAnsatz(3, depth=rec3['depth'], tau_max=rec3['tau_max'],
                        washout=rec3['washout'])
 tot3, mc3 = sa3.mc(np.array(rec3['params']), x_seq)
 mc3 = np.array(mc3)
 d3 = rec3['diagnostics']
+tot3_val = d3['mc_long']            # primary (held-out) N=3 number
 print(f"N=3 best: depth={rec3['depth']}, theta={sa3.unpack(np.array(rec3['params']))[2]:.3f}"
-      f"  ->  MC_total = {tot3:.4f}   (bound 2^3-1 = 7)")
+      f"  ->  in-search MC_total = {tot3:.4f}   (selection-inflated; bound 2^3-1 = 7)")
 print(f"  MC_tau[0:8]          = {np.round(mc3[:8],3)}")
-print(f"  long-seq (8000) MC   = {d3['mc_long']:.4f}   "
+print(f"  held-out (8000) MC   = {tot3_val:.4f}  <- primary   "
       f"controllable modes = {d3['ctrl_eff_rank']} / 7")
 print(f"  T_0 |eig|            = {np.round(d3['T0_spectrum'],3)}")
 print('  multi-start spread (top restarts):')
@@ -312,17 +332,20 @@ sa4 = StructuredAnsatz(4, depth=rec4['depth'], tau_max=rec4['tau_max'],
                        washout=rec4['washout'])
 tot4, mc4 = sa4.mc(np.array(rec4['params']), x_seq)   # ~12 s (D=16)
 mc4 = np.array(mc4); d4 = rec4['diagnostics']
-print(f"\nN=4 best: depth={rec4['depth']}  ->  MC_total = {tot4:.4f}   (bound 15)")
+tot4_val = d4['mc_long']            # primary (held-out) N=4 number
+print(f"\nN=4 best: depth={rec4['depth']}  ->  in-search MC_total = {tot4:.4f}   "
+      f"(selection-inflated; bound 15)")
 print(f"  MC_tau[0:9]          = {np.round(mc4[:9],3)}")
-print(f"  long-seq (8000) MC   = {d4['mc_long']:.4f}   "
+print(f"  held-out (8000) MC   = {tot4_val:.4f}  <- primary   "
       f"controllable modes = {d4['ctrl_eff_rank']} / 15")
 print('  -> reaches ~85% of the bound: only 12 of 15 modes were excited; '
       'saturation gets harder as N grows.')""")
 
-code(r"""fig, (axL, axR) = plt.subplots(1, 2, figsize=(11.5, 4.3))
+code(r"""# Totals quoted here are the held-out (primary) numbers throughout.
+fig, (axL, axR) = plt.subplots(1, 2, figsize=(11.5, 4.3))
 # (left) optimized memory profiles for N = 1..4
 for mc, tot, N, col in [(mc1, tot1, 1, 'C3'), (mc2, tot2, 2, 'C0'),
-                        (mc3, tot3, 3, 'C2'), (mc4, tot4, 4, 'C1')]:
+                        (mc3, tot3_val, 3, 'C2'), (mc4, tot4_val, 4, 'C1')]:
     axL.plot(np.arange(len(mc)), mc, 'o-', ms=4, color=col,
              label=f'N={N}  (MC={tot:.2f}, bound {2**N-1})')
 axL.set_xlabel(r'delay $\tau$'); axL.set_ylabel(r'MC$_\tau$')
@@ -330,7 +353,7 @@ axL.set_xlim(-0.5, 12); axL.set_ylim(0, 1.05)
 axL.set_title('Optimized memory profiles'); axL.legend(); axL.grid(alpha=0.3)
 # (right) total MC vs the 2^N-1 bound
 Ns = np.array([1, 2, 3, 4]); bound = 2**Ns - 1
-mctot = np.array([tot1, tot2, tot3, tot4])
+mctot = np.array([tot1, tot2, tot3_val, tot4_val])
 axR.plot(Ns, bound, 'k--s', label=r'bound $2^N-1$')
 axR.plot(Ns, mctot, 'o-', color='C2', ms=8, label='optimized MC')
 for n, b, m in zip(Ns, bound, mctot):
@@ -349,9 +372,11 @@ propagates the *shot-averaged* reservoir state. Two independent checks
 (`scripts/verify_nqubit_rc.py 3`) sharpen what that does and does not mean:
 
 * **Exact MC is genuinely $\approx 7$** — stable as the sequence grows to
-  $2\times10^4$ and as the ridge $\lambda\to 0$ (the $7.05$ at 700 samples is
-  finite-sample bias that converges *down* to $6.997$). It is **not** a
-  $\lambda\to 0$ overfitting artifact.
+  $2\times10^4$ and as the ridge $\lambda\to 0$ (the $\approx 7.01$ on the
+  700-sample optimization sequence is selection plus finite-sample bias of the
+  squared correlation, which converges to $\approx 7.00$, at the bound, on
+  held-out 8000-step sequences). It is **not** a $\lambda\to 0$ overfitting
+  artifact.
 * **But the deep taps live in weakly-excited modes.** The controllability
   singular values span $[1,\,0.43,\,0.15,\,0.046,\,0.011,\,0.004,\,0.002]$ —
   three orders of magnitude. So with a larger ridge the MC drops (the weak modes
@@ -476,10 +501,15 @@ md(r"""## 6. Connection to the Rydberg reservoir
 This optimal $U(x)$ is exactly what a *physical* reservoir is trying — and
 failing — to be. A single global Rydberg quench $e^{-i\tau H(\Omega,\Delta_0+s
 u)}$ is a generic, scrambling unitary; its induced $T_0$ mixes fast (second
-eigenvalue small), so it activates $\sim 1$ memory mode and lands at
-$\mathrm{MC}\approx 0.1$, horizon $\sim 2$ — far below its $2^6-1=63$ ceiling
-(see `notebooks/ricci_monzani.ipynb` Section 8 and the memory note
-`rydberg-mc-horizon-limit`). The lesson from this sub-project:
+eigenvalue small), so only a few of its memory modes are excited and the
+recall horizon is $\sim 2$ — exact $\mathrm{MC}_\mathrm{total}\sim 5$–$7$,
+far below its $2^6-1=63$ ceiling (Section 7). The oft-quoted
+"$\mathrm{MC}\approx 0.1$" for this model is a *different statistic*: the
+finite-shot, delay-**averaged**
+$\overline{\mathrm{MC}}=\tfrac{1}{21}\sum_{\tau\le 20}\mathrm{MC}_\tau$ of
+`notebooks/ricci_monzani.ipynb` Section 8 (and the memory note
+`rydberg-mc-horizon-limit`), not $\mathrm{MC}_\mathrm{total}$ — see the
+aside in Section 7. The lesson from this sub-project:
 
 * The protocol $U(x)$ + measure + conditional rotation can reach the full
   $2^N-1$ memory **if and only if** $U(x)$ is chosen so the induced linear map

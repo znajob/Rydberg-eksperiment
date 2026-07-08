@@ -201,15 +201,46 @@ def _narma_worker(cfg):
                                  popsize=cfg['popsize'], tol=1e-9, seed=cfg['seed'],
                                  polish=True, mutation=(0.3, 1.3), recombination=0.85)
     th, om, ta, off, g = _unpack_mode(res.x, mode, N)
+    # NOTE: this is the model-selection metric (held-out tail of the ONE fixed
+    # input the DE optimized on), NOT a test result; see _fresh_narma_nmse.
     nmse = _nmse(_ryd_features(r, th, om, ta, off, g, u), y, cfg['washout'])
     return dict(mode=mode, order=order, seed=cfg['seed'], nmse=float(nmse),
                 theta=float(th), omega=float(om), tau=float(ta),
                 offsets=np.asarray(off).tolist(), gains=np.asarray(g).tolist())
 
 
+def _fresh_narma_nmse(r, b, order, washout, seeds=(101, 102, 103, 104, 105),
+                      length=800):
+    """Selection-bias-free NMSE of a selected configuration.
+
+    The DE search (and the per-(order, mode) selection across restarts) directly
+    minimises the held-out-tail NMSE of a SINGLE fixed deterministic input
+    realization (``narma_input``), so the selected value is a strongly
+    optimistic idealized ceiling (a configuration selected at ~7e-4 re-evaluates
+    near 0.46 here). This re-evaluates the selected reservoir controls on
+    freshly seeded random inputs uniform in the same [0, 0.2] range, retraining
+    only the linear readout per realization. Exact features -> cheap.
+    """
+    out = []
+    for s in seeds:
+        u = np.random.default_rng(s).uniform(0.0, 0.2, length)
+        y = narma(u, order=order)
+        F = _ryd_features(r, b['theta'], b['omega'], b['tau'],
+                          np.asarray(b['offsets']), np.asarray(b['gains']), u)
+        out.append(_nmse(F, y, washout))
+    return out
+
+
 def narma_optimize(n=2, m=2, C6=4.0, orders=(2, 10), seeds=(1, 2, 3),
                    maxiter=25, popsize=12, washout=100):
-    """Minimise NARMA-p test NMSE for each input-coupling mode."""
+    """Optimize the reservoir controls for NARMA-p per input-coupling mode.
+
+    The DE objective is the held-out-tail NMSE on one fixed quasi-periodic
+    input, so that number is a model-selection metric. After selection, each
+    winning configuration is re-evaluated on freshly seeded random inputs
+    (_fresh_narma_nmse) and BOTH numbers are stored in the result JSON as
+    ``selected_nmse`` (optimistic) and ``fresh_input_nmse`` (honest).
+    """
     u = narma_input(800)                                  # Ricci quasi-periodic input
     cfgs = [dict(n=n, m=m, C6=C6, mode=mo, order=od, seed=s, maxiter=maxiter,
                  popsize=popsize, washout=washout, u=u, y=narma(u, order=od))
@@ -225,13 +256,24 @@ def narma_optimize(n=2, m=2, C6=4.0, orders=(2, 10), seeds=(1, 2, 3),
         key = (rr['order'], rr['mode'])
         if key not in best or rr['nmse'] < best[key]['nmse']:
             best[key] = rr
+    # Honest reporting: re-evaluate every selected configuration on freshly
+    # seeded random inputs and store both numbers (see _fresh_narma_nmse).
+    r_eval = RydbergExactMC(n, m, C6=C6, washout=washout)
     rows = []
     for od in orders:
-        print(f'NARMA-{od} test NMSE:')
+        print(f'NARMA-{od} NMSE  [selected = on the fixed search input; '
+              f'fresh = new random inputs]:')
         for mo in ('global', 'disorder', 'persite'):
             b = best[(od, mo)]
-            rows.append(dict(order=od, mode=mo, nmse=b['nmse']))
-            print(f'  {mo:9s}: NMSE = {b["nmse"]:.4f}')
+            fresh = _fresh_narma_nmse(r_eval, b, od, washout)
+            b['selected_nmse'] = b.pop('nmse')     # model-selection metric
+            b['fresh_input_nmse'] = float(np.mean(fresh))
+            b['fresh_input_nmse_per_seed'] = [float(v) for v in fresh]
+            rows.append(dict(order=od, mode=mo,
+                             selected_nmse=b['selected_nmse'],
+                             fresh_input_nmse=b['fresh_input_nmse']))
+            print(f'  {mo:9s}: selected = {b["selected_nmse"]:.2e}   '
+                  f'fresh = {b["fresh_input_nmse"]:.3f}')
     out = REPO / 'scripts' / 'rydberg_narma_result.json'
     out.write_text(json.dumps(dict(n=n, m=m, C6=C6, orders=list(orders),
                                    rows=rows, best={f'{k[0]}_{k[1]}': v
